@@ -1,12 +1,12 @@
 // src/components/prestacao-servicos/GerenciadorOS.tsx
 import { useState, useEffect } from 'react';
-import { collection, onSnapshot, query, where, addDoc, serverTimestamp, doc, updateDoc } from 'firebase/firestore';
+import { collection, onSnapshot, query, where, addDoc, serverTimestamp, doc, updateDoc, deleteDoc } from 'firebase/firestore';
 import { db } from '../../services/firebase';
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import logoCarvalho from '../../assets/logopdf.png';
 
-import { FileText, Plus, Trash2, Check, Clock, X, Edit, Eye, Smartphone, Send, Download } from 'lucide-react';
+import { FileText, Plus, Trash2, Check, Clock, X, Edit, Eye, Smartphone, Send, Download, Calendar, Filter } from 'lucide-react';
 import Button from '../ui/Button';
 import Input from '../ui/Input';
 import ModalAssinatura from './ModalAssinatura';
@@ -24,6 +24,7 @@ export default function GerenciadorOS({ setorAtivo, isPortrait, avisar }: Props)
   const [modalAssinatura, setModalAssinatura] = useState<'fechado' | 'prestador' | 'cliente'>('fechado');
   
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
+  const [mesFiltro, setMesFiltro] = useState<string>('todos');
 
   useEffect(() => {
     if (!setorAtivo) return;
@@ -34,7 +35,6 @@ export default function GerenciadorOS({ setorAtivo, isPortrait, avisar }: Props)
     );
 
     const unsub = onSnapshot(q, (snap) => {
-
         const lista = snap.docs.map(doc => ({
             id: doc.id,
             ...doc.data()
@@ -50,17 +50,64 @@ export default function GerenciadorOS({ setorAtivo, isPortrait, avisar }: Props)
 
         setOsAberta(prev => {
             if (!prev) return null;
-
             const atualizada = lista.find(os => os.id === prev.id);
-
             return atualizada || null;
         });
-
     });
 
     return () => unsub();
-
 }, [setorAtivo]);
+
+  // Helpers de Formatação de Data e Mês
+  const obterDataOS = (os: any): Date | null => {
+    if (!os?.dataEmissao) return null;
+    if (typeof os.dataEmissao.toDate === 'function') return os.dataEmissao.toDate();
+    if (os.dataEmissao.seconds) return new Date(os.dataEmissao.seconds * 1000);
+    if (os.dataEmissao instanceof Date) return os.dataEmissao;
+    return new Date(os.dataEmissao);
+  };
+
+  const formatarDataExibicao = (os: any): string => {
+    const d = obterDataOS(os);
+    if (!d) return 'Data não informada';
+    return d.toLocaleDateString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+  };
+
+  const obterChaveMes = (os: any): string => {
+    const d = obterDataOS(os);
+    if (!d) return 'sem-data';
+    const ano = d.getFullYear();
+    const mes = String(d.getMonth() + 1).padStart(2, '0');
+    return `${ano}-${mes}`;
+  };
+
+  const formatarRotuloMes = (chaveMes: string): string => {
+    if (chaveMes === 'sem-data') return 'Sem Data Registrada';
+    const [ano, mes] = chaveMes.split('-');
+    const data = new Date(Number(ano), Number(mes) - 1, 1);
+    const nomeMes = data.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+    return nomeMes.charAt(0).toUpperCase() + nomeMes.slice(1);
+  };
+
+  // Contagem e Agrupamento por Mês
+  const contagemPorMes = historicoOS.reduce((acc: Record<string, number>, os) => {
+    const chave = obterChaveMes(os);
+    acc[chave] = (acc[chave] || 0) + 1;
+    return acc;
+  }, {});
+
+  const listaMeses = Object.keys(contagemPorMes).sort().reverse();
+
+  const historicoFiltrado = historicoOS.filter(os => {
+    if (mesFiltro === 'todos') return true;
+    return obterChaveMes(os) === mesFiltro;
+  });
 
   const adicionarItemOS = () => setItensOS([...itensOS, { quantidade: 1, descricao: '', serial: '' }]);
   const removerItemOS = (index: number) => setItensOS(itensOS.filter((_, i) => i !== index));
@@ -71,29 +118,15 @@ export default function GerenciadorOS({ setorAtivo, isPortrait, avisar }: Props)
   };
 
   const iniciarEdicaoOS = (os: any) => {
-
     if (!os) return;
-
     setOsEditando(os);
-
-    setTipoEscopo(
-        os.tipoEscopo || 'Peças Avulsas / Componentes'
-    );
-
+    setTipoEscopo(os.tipoEscopo || 'Peças Avulsas / Componentes');
     setItensOS(
         os.itens?.length
             ? os.itens
-            : [{
-                quantidade: 1,
-                descricao: '',
-                serial: ''
-            }]
+            : [{ quantidade: 1, descricao: '', serial: '' }]
     );
-
-    setDescricaoServicoOS(
-        os.descricaoServico || ''
-    );
-
+    setDescricaoServicoOS(os.descricaoServico || '');
     setOsAberta(null);
 
     setTimeout(() => {
@@ -102,7 +135,7 @@ export default function GerenciadorOS({ setorAtivo, isPortrait, avisar }: Props)
             behavior: 'smooth'
         });
     }, 100);
-};
+  };
 
   const cancelarEdicaoOS = () => {
     setOsEditando(null);
@@ -112,57 +145,65 @@ export default function GerenciadorOS({ setorAtivo, isPortrait, avisar }: Props)
   };
 
   const registrarESalvarOS = async (e: React.FormEvent) => {
-  e.preventDefault();
+    e.preventDefault();
 
-  if (
-    itensOS.length === 0 ||
-    itensOS.some(i => !i.descricao.trim())
-  ) {
-    avisar("Preencha as descrições no carrinho.", "erro");
-    return;
-  }
-
-  try {
-    if (osEditando) {
-      await updateDoc(
-        doc(db, "ordens_servico", osEditando.id),
-        {
-          tipoEscopo,
-          itens: itensOS,
-          descricaoServico: descricaoServicoOS,
-        }
-      );
-
-      avisar("OS atualizada com sucesso!");
-      setOsAberta(null);
-
-    } else {
-      await addDoc(
-        collection(db, "ordens_servico"),
-        {
-          setorId: setorAtivo,
-          tipoEscopo,
-          itens: itensOS,
-          descricaoServico: descricaoServicoOS,
-          assinaturaPrestador: "",
-          assinaturaCliente: "",
-          status: "Aguardando Assinaturas",
-          dataEmissao: serverTimestamp(),
-        }
-      );
-
-      avisar("OS salva no banco!");
+    if (itensOS.length === 0 || itensOS.some(i => !i.descricao.trim())) {
+      avisar("Preencha as descrições no carrinho.", "erro");
+      return;
     }
 
-    cancelarEdicaoOS();
+    try {
+      if (osEditando) {
+        await updateDoc(
+          doc(db, "ordens_servico", osEditando.id),
+          {
+            tipoEscopo,
+            itens: itensOS,
+            descricaoServico: descricaoServicoOS,
+          }
+        );
 
-  } catch (e) {
-    console.error(e);
-    avisar("Erro ao salvar a OS.", "erro");
-  }
-};
+        avisar("OS e PDF atualizados com sucesso!");
+        setOsAberta(null);
+      } else {
+        await addDoc(
+          collection(db, "ordens_servico"),
+          {
+            setorId: setorAtivo,
+            tipoEscopo,
+            itens: itensOS,
+            descricaoServico: descricaoServicoOS,
+            assinaturaPrestador: "",
+            assinaturaCliente: "",
+            status: "Aguardando Assinaturas",
+            dataEmissao: serverTimestamp(),
+          }
+        );
 
-  // ✨ ATUALIZADO: Agora recebe a Imagem (base64) e o NOME de quem assinou!
+        avisar("OS salva no banco!");
+      }
+
+      cancelarEdicaoOS();
+    } catch (e) {
+      console.error(e);
+      avisar("Erro ao salvar a OS.", "erro");
+    }
+  };
+
+  const excluirOS = async (id: string, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (!window.confirm("Tem certeza que deseja excluir esta Ordem de Serviço?")) return;
+
+    try {
+      await deleteDoc(doc(db, "ordens_servico", id));
+      avisar("OS excluída com sucesso!");
+      if (osAberta?.id === id) setOsAberta(null);
+    } catch (e) {
+      console.error(e);
+      avisar("Erro ao excluir a OS.", "erro");
+    }
+  };
+
   const salvarAssinaturaNaOS = async (base64: string, nomeDigitado: string) => {
     if (!osAberta) return;
     try {
@@ -183,17 +224,18 @@ export default function GerenciadorOS({ setorAtivo, isPortrait, avisar }: Props)
       if (presFinal && cliFinal) atualizacoes.status = 'Concluída';
 
       await updateDoc(doc(db, 'ordens_servico', osAberta.id), atualizacoes);
-      avisar("Assinatura anexada com sucesso!"); setModalAssinatura('fechado');
-    } catch(e) { avisar("Erro ao salvar assinatura", "erro"); }
+      avisar("Assinatura anexada com sucesso!"); 
+      setModalAssinatura('fechado');
+    } catch(e) { 
+      avisar("Erro ao salvar assinatura", "erro"); 
+    }
   };
 
-  // ==========================================
-  // PDF ENRIQUECIDO COM OS NOMES NAS ASSINATURAS
-  // ==========================================
   const construirPDFViaUnica = (osDados: any, tipoVia: 'cliente' | 'interna') => {
     const docPdf = new jsPDF('p', 'mm', 'a4');
     const azulEscuro = [30, 41, 59];
-    const dataDoc = osDados.dataEmissao?.toDate ? osDados.dataEmissao.toDate().toLocaleDateString('pt-BR') : new Date().toLocaleDateString('pt-BR');
+    const dataObj = obterDataOS(osDados) || new Date();
+    const dataDoc = dataObj.toLocaleDateString('pt-BR');
     const numeroOS = osDados.id ? osDados.id.slice(-6).toUpperCase() : "NOVA";
     const tituloVia = tipoVia === 'cliente' ? "1ª VIA - CLIENTE" : "2ª VIA - CONTROLE INTERNO";
 
@@ -226,13 +268,13 @@ export default function GerenciadorOS({ setorAtivo, isPortrait, avisar }: Props)
     docPdf.text("INFORMAÇÕES DO SERVIÇO", 15, 66);
     docPdf.setFont("helvetica", "normal"); docPdf.setFontSize(10);
     docPdf.text(`Escopo de Atuação: ${osDados.tipoEscopo}`, 15, 72);
-    docPdf.text(`Status Atual: ${osDados.status.toUpperCase()}`, 195, 72, { align: 'right' });
+    docPdf.text(`Status Atual: ${(osDados.status || 'Pendente').toUpperCase()}`, 195, 72, { align: 'right' });
     
     const renderTable = typeof autoTable === 'function' ? autoTable : (autoTable as any).default;
     renderTable(docPdf, {
       startY: 78,
       head: [["QTD", "DESCRIÇÃO DETALHADA DA PEÇA / SERVIÇO", "SERIAL / IDENTIFICADOR"]],
-      body: osDados.itens.map((i: any) => [`${i.quantidade} un`, i.descricao, i.serial || 'S/ Registro']),
+      body: (osDados.itens || []).map((i: any) => [`${i.quantidade} un`, i.descricao, i.serial || 'S/ Registro']),
       theme: 'grid',
       headStyles: { fillColor: [59, 130, 246], textColor: [255, 255, 255], halign: 'center' },
       columnStyles: { 0: { halign: 'center', cellWidth: 20 }, 2: { halign: 'center', cellWidth: 55 } },
@@ -257,27 +299,25 @@ export default function GerenciadorOS({ setorAtivo, isPortrait, avisar }: Props)
     const yAssinatura = Math.max(termoY + 30, 235);
     docPdf.setDrawColor(0,0,0); docPdf.setLineWidth(0.5); docPdf.setTextColor(0, 0, 0);
 
-    // ✨ BLOCO DE ASSINATURA: PRESTADOR
+    // BLOCO DE ASSINATURA: PRESTADOR
     if (osDados.assinaturaPrestador) { try { docPdf.addImage(osDados.assinaturaPrestador, 'JPEG', 30, yAssinatura - 25, 40, 20); } catch(e){} }
     docPdf.line(20, yAssinatura, 80, yAssinatura);
     docPdf.setFontSize(10); docPdf.setFont("helvetica", "bold");
     docPdf.text("Carvalho Funilaria e Pinturas", 50, yAssinatura + 5, { align: 'center' });
     docPdf.setFont("helvetica", "normal"); 
     docPdf.text("Prestador do Serviço", 50, yAssinatura + 10, { align: 'center' });
-    // Adiciona o NOME se existir na base de dados
     if (osDados.nomePrestadorAssinatura) {
       docPdf.setFontSize(8);
       docPdf.text(`Assinado por: ${osDados.nomePrestadorAssinatura}`, 50, yAssinatura + 15, { align: 'center' });
     }
 
-    // ✨ BLOCO DE ASSINATURA: CLIENTE
+    // BLOCO DE ASSINATURA: CLIENTE
     if (osDados.assinaturaCliente) { try { docPdf.addImage(osDados.assinaturaCliente, 'JPEG', 130, yAssinatura - 25, 40, 20); } catch(e){} }
     docPdf.line(120, yAssinatura, 180, yAssinatura);
     docPdf.setFontSize(10); docPdf.setFont("helvetica", "bold");
     docPdf.text("Hyundai Rotem Brasil", 150, yAssinatura + 5, { align: 'center' });
     docPdf.setFont("helvetica", "normal"); 
     docPdf.text("De Acordo / Recebedor", 150, yAssinatura + 10, { align: 'center' });
-    // Adiciona o NOME se existir na base de dados (Inserido internamente ou pelo link externo)
     if (osDados.nomeClienteAssinatura) {
       docPdf.setFontSize(8);
       docPdf.text(`Assinado por: ${osDados.nomeClienteAssinatura}`, 150, yAssinatura + 15, { align: 'center' });
@@ -310,16 +350,16 @@ export default function GerenciadorOS({ setorAtivo, isPortrait, avisar }: Props)
   return (
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '20px' }}>
       
-      {/* Coluna 1: Formulário */}
+      {/* Coluna 1: Formulário de Criação/Edição */}
       <div style={{ backgroundColor: 'white', padding: '20px', borderRadius: '16px', borderTop: osEditando ? '4px solid #3b82f6' : '4px solid #8b5cf6', height: 'fit-content' }}>
         <h3 style={{ fontSize: '16px', margin: '0 0 20px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <FileText size={18} color="#8b5cf6" /> {osEditando ? 'Editando OS' : 'Elaborar Nova OS'}
+          <FileText size={18} color="#8b5cf6" /> {osEditando ? `Editando OS (${osEditando.id.slice(-6).toUpperCase()})` : 'Elaborar Nova OS'}
         </h3>
-        <form
-    key={osEditando?.id || "nova"}
-    onSubmit={registrarESalvarOS} style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}>
+        <form key={osEditando?.id || "nova"} onSubmit={registrarESalvarOS} style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}>
           <select value={tipoEscopo} onChange={e => setTipoEscopo(e.target.value)} style={{ width: '100%', padding: '12px', borderRadius: '8px', border: '1px solid #cbd5e1' }}>
-            <option>Trem Inteiro</option><option>Carro Específico</option><option>Peças Avulsas / Componentes</option>
+            <option>Trem Inteiro</option>
+            <option>Carro Específico</option>
+            <option>Peças Avulsas / Componentes</option>
           </select>
 
           <div style={{ borderTop: '2px dashed #e2e8f0', paddingTop: '15px' }}>
@@ -332,7 +372,7 @@ export default function GerenciadorOS({ setorAtivo, isPortrait, avisar }: Props)
                 <div style={{ display: 'flex', gap: '10px' }}>
                   <Input type="number" value={item.quantidade} onChange={e => atualizarItemOS(index, 'quantidade', Number(e.target.value))} placeholder="Qtd" required />
                   <Input value={item.descricao} onChange={e => atualizarItemOS(index, 'descricao', e.target.value)} placeholder="Descrição" required />
-                  <button type="button" onClick={() => removerItemOS(index)} disabled={itensOS.length === 1} style={{ border: 'none', background: 'none', color: itensOS.length === 1 ? '#cbd5e1' : '#ef4444' }}><Trash2/></button>
+                  <button type="button" onClick={() => removerItemOS(index)} disabled={itensOS.length === 1} style={{ border: 'none', background: 'none', color: itensOS.length === 1 ? '#cbd5e1' : '#ef4444', cursor: 'pointer' }}><Trash2 size={18}/></button>
                 </div>
                 <Input value={item.serial} onChange={e => atualizarItemOS(index, 'serial', e.target.value)} placeholder="Serial (Opcional)" />
               </div>
@@ -343,50 +383,121 @@ export default function GerenciadorOS({ setorAtivo, isPortrait, avisar }: Props)
           
           <div style={{ display: 'flex', gap: '10px' }}>
             {osEditando && <Button type="button" onClick={cancelarEdicaoOS} style={{ flex: 1, backgroundColor: '#e2e8f0', color: '#475569' }}>Cancelar</Button>}
-            <Button type="submit" style={{ flex: 2, backgroundColor: '#8b5cf6' }}>Salvar OS</Button>
+            <Button type="submit" style={{ flex: 2, backgroundColor: osEditando ? '#3b82f6' : '#8b5cf6' }}>
+              {osEditando ? 'Atualizar OS & PDF' : 'Salvar OS'}
+            </Button>
           </div>
         </form>
       </div>
 
-      {/* Coluna 2: Emissões Pendentes */}
+      {/* Coluna 2: Histórico, Filtro por Mês e Exclusão */}
       <div style={{ backgroundColor: 'white', padding: '20px', borderRadius: '16px' }}>
-         <h3 style={{ fontSize: '16px', margin: '0 0 15px 0' }}>Emissões Pendentes e Concluídas</h3>
-         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            {historicoOS.map(os => (
-              <div key={os.id} onClick={() => setOsAberta(os)} style={{ backgroundColor: os.status === 'Concluída' ? '#f0fdf4' : '#fffbeb', padding: '15px', borderRadius: '12px', cursor: 'pointer' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <strong>OS Nº {os.id.slice(-6).toUpperCase()}</strong>
-                  <span style={{ fontSize: '10px', backgroundColor: os.status === 'Concluída' ? '#dcfce7' : '#fef08a', padding: '4px 8px', borderRadius: '50px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px' }}>
+          <h3 style={{ fontSize: '16px', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <FileText size={18} color="#3b82f6" /> Histórico de OS ({historicoFiltrado.length})
+          </h3>
+        </div>
+
+        {/* Filtro por Mês */}
+        <div style={{ backgroundColor: '#f8fafc', padding: '12px', borderRadius: '10px', border: '1px solid #e2e8f0', marginBottom: '15px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '8px', fontSize: '13px', fontWeight: 'bold', color: '#475569' }}>
+            <Filter size={15} color="#64748b" /> Filtrar por Mês de Criação:
+          </div>
+          <select
+            value={mesFiltro}
+            onChange={e => setMesFiltro(e.target.value)}
+            style={{ width: '100%', padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '13px', backgroundColor: 'white' }}
+          >
+            <option value="todos">Todos os Meses (Total: {historicoOS.length} OSs)</option>
+            {listaMeses.map(mesKey => (
+              <option key={mesKey} value={mesKey}>
+                {formatarRotuloMes(mesKey)} ({contagemPorMes[mesKey]} {contagemPorMes[mesKey] === 1 ? 'OS' : 'OSs'})
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Mensagem do Filtro Ativo */}
+        {mesFiltro !== 'todos' && (
+          <div style={{ marginBottom: '15px', padding: '8px 12px', backgroundColor: '#eff6ff', borderRadius: '8px', border: '1px solid #bfdbfe', fontSize: '12px', color: '#1e40af', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span>Mostrando OSs de <strong>{formatarRotuloMes(mesFiltro)}</strong></span>
+            <span style={{ backgroundColor: '#3b82f6', color: 'white', padding: '2px 8px', borderRadius: '12px', fontWeight: 'bold' }}>
+              {contagemPorMes[mesFiltro] || 0}
+            </span>
+          </div>
+        )}
+
+        {/* Lista de OSs */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxHeight: '600px', overflowY: 'auto' }}>
+          {historicoFiltrado.length === 0 ? (
+            <p style={{ textAlign: 'center', color: '#94a3b8', fontSize: '13px', padding: '20px 0' }}>
+              Nenhuma Ordem de Serviço encontrada para este filtro.
+            </p>
+          ) : (
+            historicoFiltrado.map(os => (
+              <div key={os.id} onClick={() => setOsAberta(os)} style={{ backgroundColor: os.status === 'Concluída' ? '#f0fdf4' : '#fffbeb', padding: '14px', borderRadius: '12px', cursor: 'pointer', border: '1px solid', borderColor: os.status === 'Concluída' ? '#bbf7d0' : '#fef08a' }}>
+                
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                  <div>
+                    <strong style={{ fontSize: '14px', color: '#1e293b' }}>OS Nº {os.id.slice(-6).toUpperCase()}</strong>
+                    {/* Exibição da Data */}
+                    <div style={{ fontSize: '11px', color: '#64748b', display: 'flex', alignItems: 'center', gap: '4px', marginTop: '3px' }}>
+                      <Calendar size={12} color="#64748b" /> {formatarDataExibicao(os)}
+                    </div>
+                  </div>
+                  
+                  <span style={{ fontSize: '10px', backgroundColor: os.status === 'Concluída' ? '#dcfce7' : '#fef08a', color: os.status === 'Concluída' ? '#166534' : '#854d0e', padding: '4px 8px', borderRadius: '50px', display: 'flex', alignItems: 'center', gap: '4px', fontWeight: 'bold' }}>
                      {os.status === 'Concluída' ? <Check size={12}/> : <Clock size={12}/>} {os.status}
                   </span>
                 </div>
-                <span style={{ fontSize: '12px', color: '#64748b' }}>{os.itens?.length} peças • {os.tipoEscopo}</span>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '10px', paddingTop: '8px', borderTop: '1px dashed #cbd5e1' }}>
+                  <span style={{ fontSize: '12px', color: '#475569' }}>
+                    {os.itens?.length || 0} {os.itens?.length === 1 ? 'item' : 'itens'} • {os.tipoEscopo}
+                  </span>
+                  
+                  {/* Botões rápidos de Editar e Excluir */}
+                  <div style={{ display: 'flex', gap: '6px' }} onClick={e => e.stopPropagation()}>
+                    <button
+                      onClick={() => iniciarEdicaoOS(os)}
+                      style={{ border: 'none', background: '#e0e7ff', color: '#3730a3', padding: '6px', borderRadius: '6px', cursor: 'pointer' }}
+                      title="Editar OS e Dados do PDF"
+                    >
+                      <Edit size={14}/>
+                    </button>
+                    <button
+                      onClick={(e) => excluirOS(os.id, e)}
+                      style={{ border: 'none', background: '#fee2e2', color: '#991b1b', padding: '6px', borderRadius: '6px', cursor: 'pointer' }}
+                      title="Excluir OS"
+                    >
+                      <Trash2 size={14}/>
+                    </button>
+                  </div>
+                </div>
+
               </div>
-            ))}
-         </div>
+            ))
+          )}
+        </div>
       </div>
 
       {/* MODAL DE DETALHES DA OS */}
       {osAberta && (
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(15, 23, 42, 0.9)', zIndex: 15000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '15px' }}>
           <div style={{ backgroundColor: 'white', width: '100%', maxWidth: '600px', borderRadius: '24px', padding: '25px', maxHeight: '95vh', overflowY: 'auto' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '20px' }}>
-              <h2>OS Nº {osAberta.id.slice(-6).toUpperCase()}</h2>
-              <div style={{ display: 'flex', gap: '10px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '15px' }}>
+              <div>
+                <h2 style={{ margin: 0 }}>OS Nº {osAberta.id.slice(-6).toUpperCase()}</h2>
+                {/* Data no Modal */}
+                <span style={{ fontSize: '12px', color: '#64748b', display: 'flex', alignItems: 'center', gap: '4px', marginTop: '4px' }}>
+                  <Calendar size={14} color="#64748b"/> Emissão: {formatarDataExibicao(osAberta)}
+                </span>
+              </div>
+              
+              <div style={{ display: 'flex', gap: '8px' }}>
                 <button onClick={visualizarPDF} style={{ background: '#f1f5f9', color: '#475569', border: 'none', padding: '8px', borderRadius: '8px', cursor: 'pointer' }} title="Pré-visualizar Documento"><Eye size={20}/></button>
-                {osAberta.status !== 'Concluída' && 
-                <button
-  onClick={() => iniciarEdicaoOS(osAberta)}
-  style={{
-    background: '#e0e7ff',
-    border: 'none',
-    padding: '8px',
-    borderRadius: '8px',
-    cursor: 'pointer'
-  }}
->
-    <Edit size={20}/>
-</button>}
+                <button onClick={() => iniciarEdicaoOS(osAberta)} style={{ background: '#e0e7ff', color: '#3730a3', border: 'none', padding: '8px', borderRadius: '8px', cursor: 'pointer' }} title="Editar OS"><Edit size={20}/></button>
+                <button onClick={(e) => excluirOS(osAberta.id, e)} style={{ background: '#fee2e2', color: '#991b1b', border: 'none', padding: '8px', borderRadius: '8px', cursor: 'pointer' }} title="Excluir OS"><Trash2 size={20}/></button>
                 <button onClick={() => setOsAberta(null)} style={{ background: '#f1f5f9', border: 'none', padding: '8px', borderRadius: '8px', cursor: 'pointer' }}><X size={20}/></button>
               </div>
             </div>
@@ -427,10 +538,10 @@ export default function GerenciadorOS({ setorAtivo, isPortrait, avisar }: Props)
             <div style={{ borderTop: '2px solid #f1f5f9', paddingTop: '15px' }}>
               <h4 style={{ fontSize: '14px', color: '#1e293b', marginBottom: '10px' }}>Baixar Vias do Documento Final</h4>
               <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-                <Button onClick={() => gerarEBaixarPDF('cliente')} disabled={osAberta.status !== 'Concluída'} style={{ flex: 1, backgroundColor: osAberta.status === 'Concluída' ? '#1e293b' : '#cbd5e1', display: 'flex', justifyContent: 'center', gap: '6px' }}>
+                <Button onClick={() => gerarEBaixarPDF('cliente')} style={{ flex: 1, backgroundColor: '#1e293b', display: 'flex', justifyContent: 'center', gap: '6px' }}>
                   <Download size={16}/> Via Cliente
                 </Button>
-                <Button onClick={() => gerarEBaixarPDF('interna')} disabled={osAberta.status !== 'Concluída'} style={{ flex: 1, backgroundColor: osAberta.status === 'Concluída' ? '#475569' : '#cbd5e1', display: 'flex', justifyContent: 'center', gap: '6px' }}>
+                <Button onClick={() => gerarEBaixarPDF('interna')} style={{ flex: 1, backgroundColor: '#475569', display: 'flex', justifyContent: 'center', gap: '6px' }}>
                   <Download size={16}/> Via Interna
                 </Button>
               </div>
@@ -439,7 +550,7 @@ export default function GerenciadorOS({ setorAtivo, isPortrait, avisar }: Props)
         </div>
       )}
 
-      {/* MODAL DE PRÉ-VISUALIZAÇÃO DO PDF MELHORADA */}
+      {/* MODAL DE PRÉ-VISUALIZAÇÃO DO PDF */}
       {pdfPreviewUrl && (
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(15, 23, 42, 0.95)', zIndex: 16000, display: 'flex', flexDirection: 'column', backdropFilter: 'blur(4px)' }}>
           <div style={{ padding: '15px 25px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#1e293b', borderBottom: '1px solid #334155' }}>
