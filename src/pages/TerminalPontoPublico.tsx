@@ -4,10 +4,24 @@ import { collection, query, where, getDocs, doc, getDoc, setDoc, serverTimestamp
 import { db } from '../services/firebase'; 
 import { dbFolha } from '../services/firebaseFolha'; 
 
-import { Fingerprint, AlertCircle, CheckCircle2, User, LogOut, ChevronRight, MapPin, MapPinOff, RefreshCw, FileSignature, Navigation, HelpCircle, Coffee } from 'lucide-react';
+import { Fingerprint, AlertCircle, CheckCircle2, User, LogOut, ChevronRight, MapPin, MapPinOff, RefreshCw, FileSignature, Navigation, HelpCircle, Coffee, WifiOff } from 'lucide-react';
 import Button from '../components/ui/Button';
 import Input from '../components/ui/Input';
 import ModalAssinaturaPonto from '../components/ponto/ModalAssinaturaPonto';
+
+// Importação do nosso novo motor de Cache Seguro
+import {
+  obterFuncionariosEmCache,
+  atualizarCacheFuncionarios,
+  obterPontoHojeCache,
+  salvarPontoHojeCache,
+  obterPendenciasCache,
+  salvarPendenciasCache,
+  limparPendenciasCache,
+  enfileirarBatidaOffline,
+  processarFilaOffline,
+  type FuncionarioCache
+} from '../utils/cachePonto';
 
 export default function TerminalPontoPublico() {
   const [horaAtual, setHoraAtual] = useState(new Date());
@@ -16,6 +30,8 @@ export default function TerminalPontoPublico() {
   const [funcionario, setFuncionario] = useState<any>(null);
   const [registroHoje, setRegistroHoje] = useState<any>(null);
   const [erro, setErro] = useState('');
+  const [buscando, setBuscando] = useState(false);
+  const [offlineAviso, setOfflineAviso] = useState(!navigator.onLine);
 
   const [modalAssinatura, setModalAssinatura] = useState(false);
   const [proximoPonto, setProximoPonto] = useState<'entrada1' | 'saida1' | 'entrada2' | 'saida2' | null>(null);
@@ -30,70 +46,170 @@ export default function TerminalPontoPublico() {
 
   const [sucesso, setSucesso] = useState({ visivel: false, mensagem: '', horaExata: '' });
 
+  // 1. Relógio em Tempo Real
   useEffect(() => {
     const timer = setInterval(() => setHoraAtual(new Date()), 1000);
     return () => clearInterval(timer);
   }, []);
 
+  // 2. Pré-carregamento em Segundo Plano + Sincronização de Fila Offline
+  useEffect(() => {
+    // Atualiza a lista de matrículas silenciosamente ao abrir o terminal
+    atualizarCacheFuncionarios();
+    // Tenta enviar qualquer batida que tenha ficado pendente por falta de internet
+    processarFilaOffline();
+
+    const lidarOnline = () => {
+      setOfflineAviso(false);
+      processarFilaOffline();
+      atualizarCacheFuncionarios();
+    };
+    const lidarOffline = () => setOfflineAviso(true);
+
+    window.addEventListener('online', lidarOnline);
+    window.addEventListener('offline', lidarOffline);
+
+    return () => {
+      window.removeEventListener('online', lidarOnline);
+      window.removeEventListener('offline', lidarOffline);
+    };
+  }, []);
+
+  // 3. Busca Ultra-Rápida (Cache First + Atualização em Segundo Plano)
   const buscarFuncionario = async (e: React.FormEvent) => {
     e.preventDefault();
     setErro('');
-    if (!matricula) return;
+    const matLimpa = matricula.trim();
+    if (!matLimpa) return;
 
+    // Passo A: Tenta encontrar imediatamente na memória local (0ms)
+    const listaCache = obterFuncionariosEmCache();
+    // Aceita tanto '01' quanto '1' para evitar erro de digitação
+    const encontradoLocal = listaCache.find(
+      (f: FuncionarioCache) => f.matricula === matLimpa || Number(f.matricula) === Number(matLimpa)
+    );
+
+    if (encontradoLocal) {
+      if (encontradoLocal.status === 'desligado') {
+        setErro('Colaborador inativo. Procura os Recursos Humanos.');
+        return;
+      }
+
+      // Libera a tela imediatamente com os dados do cache!
+      setFuncionario(encontradoLocal);
+      setLocalizacaoAtual(null);
+      setErroGpsVisual('');
+      setTipoErroGps(null);
+
+      // Inicia o carregamento do ponto (que também usa cache instantâneo)
+      carregarPontoFuncionario(encontradoLocal.id);
+      // Já começa a aquecer o GPS silenciosamente para estar pronto quando clicar
+      aquecerGpsSilencioso();
+      return;
+    }
+
+    // Passo B: Fallback - Se não estava no cache local (ex: funcionário novo cadastrado hoje), busca no Firebase
+    setBuscando(true);
     try {
-      const q = query(collection(db, 'funcionarios'), where('matricula', '==', matricula));
+      const q = query(collection(db, 'funcionarios'), where('matricula', '==', matLimpa));
       const querySnapshot = await getDocs(q);
 
       if (querySnapshot.empty) {
         setErro('Matrícula não encontrada. Confirma o número introduzido.');
+        setBuscando(false);
         return;
       }
 
       const funcData = { id: querySnapshot.docs[0].id, ...querySnapshot.docs[0].data() };
       if ((funcData as any).status === 'desligado') {
         setErro('Colaborador inativo. Procura os Recursos Humanos.');
+        setBuscando(false);
         return;
       }
 
-      await carregarPontoFuncionario(funcData.id);
+      // Atualiza o cache local para as próximas vezes
+      atualizarCacheFuncionarios();
+
       setFuncionario(funcData);
-      
       setLocalizacaoAtual(null);
       setErroGpsVisual('');
       setTipoErroGps(null);
-
+      
+      await carregarPontoFuncionario(funcData.id);
+      aquecerGpsSilencioso();
     } catch (error: any) {
-      setErro('Falha na ligação. Verifica a tua internet e tenta novamente.');
+      setErro('Sem ligação à internet e matrícula não encontrada na memória local.');
       setFuncionario(null);
+    } finally {
+      setBuscando(false);
     }
   };
 
+  // 4. Carrega o Ponto do Dia e Pendências com Cache Inteligente
   const carregarPontoFuncionario = async (funcionarioId: string) => {
     const dataHojeStr = new Date().toISOString().split('T')[0];
     const idRegistro = `${funcionarioId}_${dataHojeStr}`;
-    
-    const docRef = doc(dbFolha, 'registros_ponto', idRegistro);
-    const docSnap = await getDoc(docRef);
-    if (docSnap.exists()) {
-      setRegistroHoje(docSnap.data());
+
+    // A) Lê primeiro do Cache Local do dia (Resposta instantânea)
+    const pontoCacheado = obterPontoHojeCache(funcionarioId, dataHojeStr);
+    if (pontoCacheado) {
+      setRegistroHoje(pontoCacheado);
     } else {
-      setRegistroHoje({}); 
+      setRegistroHoje({});
     }
 
-    const qPendencias = query(collection(dbFolha, 'registros_ponto'), where('funcionarioId', '==', funcionarioId));
-    const snapPendencias = await getDocs(qPendencias);
-    
-    const pendentes = snapPendencias.docs
-      .map(d => ({ id: d.id, ...d.data() }))
-      .filter((r: any) => {
-        const dataAntiga = r.data < dataHojeStr;
-        const semAssinatura = !r.assinatura;
-        const temRegistroRelevante = r.entrada1 || r.statusDia;
-        return dataAntiga && semAssinatura && temRegistroRelevante;
-      });
-    
-    pendentes.sort((a: any, b: any) => a.data.localeCompare(b.data));
-    setDiasPendentesAssinatura(pendentes);
+    // B) Lê pendências do cache (evita ler o histórico todo a cada batida)
+    const pendenciasCacheadas = obterPendenciasCache(funcionarioId, dataHojeStr);
+    if (pendenciasCacheadas !== null) {
+      setDiasPendentesAssinatura(pendenciasCacheadas);
+    }
+
+    // C) Sincroniza com o Firebase em segundo plano para garantir 100% de precisão
+    try {
+      const docRef = doc(dbFolha, 'registros_ponto', idRegistro);
+      const docSnap = await getDoc(docRef);
+      
+      if (docSnap.exists()) {
+        const dadosReais = docSnap.data();
+        setRegistroHoje(dadosReais);
+        salvarPontoHojeCache(funcionarioId, dataHojeStr, dadosReais);
+      } else if (!pontoCacheado) {
+        setRegistroHoje({});
+      }
+
+      // Só consulta o histórico completo se o cache de pendências expirou ou não existe
+      if (pendenciasCacheadas === null) {
+        const qPendencias = query(collection(dbFolha, 'registros_ponto'), where('funcionarioId', '==', funcionarioId));
+        const snapPendencias = await getDocs(qPendencias);
+        
+        const pendentes = snapPendencias.docs
+          .map(d => ({ id: d.id, ...d.data() }))
+          .filter((r: any) => {
+            const dataAntiga = r.data < dataHojeStr;
+            const semAssinatura = !r.assinatura;
+            const temRegistroRelevante = r.entrada1 || r.statusDia;
+            return dataAntiga && semAssinatura && temRegistroRelevante;
+          });
+        
+        pendentes.sort((a: any, b: any) => a.data.localeCompare(b.data));
+        setDiasPendentesAssinatura(pendentes);
+        salvarPendenciasCache(funcionarioId, dataHojeStr, pendentes);
+      }
+    } catch {
+      // Se falhar a rede, o usuário continua operando normalmente com o que está no cache!
+    }
+  };
+
+  // Aquece o GPS silenciosamente em segundo plano assim que a matrícula é validada
+  const aquecerGpsSilencioso = () => {
+    if (!navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        setLocalizacaoAtual({ lat: position.coords.latitude, lng: position.coords.longitude });
+      },
+      () => { /* Ignora erro silencioso; o botão manual mostrará o aviso se necessário */ },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 } // Aceita posição recente de até 60s
+    );
   };
 
   const acionarGpsManual = () => {
@@ -129,7 +245,7 @@ export default function TerminalPontoPublico() {
             break;
         }
       },
-      { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 } 
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 } 
     );
   };
 
@@ -184,6 +300,8 @@ export default function TerminalPontoPublico() {
   };
 
   const handleConfirmarAssinatura = async (base64: string) => {
+    const dataHojeStr = new Date().toISOString().split('T')[0];
+
     if (modoAssinatura === 'retroativa') {
       try {
         const batch = writeBatch(dbFolha);
@@ -195,10 +313,11 @@ export default function TerminalPontoPublico() {
         });
         await batch.commit();
         setDiasPendentesAssinatura([]); 
+        limparPendenciasCache(funcionario.id, dataHojeStr);
         setModalAssinatura(false);
         setSucesso({ visivel: true, mensagem: 'Documentos regularizados! Já podes registar o ponto de hoje.', horaExata: 'OK' });
       } catch(e) {
-        setErro("Erro ao assinar. Contacta os Recursos Humanos.");
+        setErro("Erro ao assinar. Verifica a ligação e tenta novamente.");
       }
     } else if (modoAssinatura === 'saida_hoje') {
       if (proximoPonto && localizacaoAtual) {
@@ -207,42 +326,52 @@ export default function TerminalPontoPublico() {
     }
   };
 
+  // 5. GRAVAÇÃO OTIMISTA (RESPOSTA INSTANTÂNEA + FILA OFFLINE DE SEGURANÇA)
   const gravarPontoNoBanco = async (campoPonto: string, assinaturaBase64: string, coords?: {lat: number, lng: number} | null) => {
-    const dataHojeStr = new Date().toISOString().split('T')[0];
-    const horaParaBancoComSegundos = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const agora = new Date();
+    const dataHojeStr = agora.toISOString().split('T')[0];
+    const horaParaBancoComSegundos = agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     
     const idRegistro = `${funcionario.id}_${dataHojeStr}`;
-    const docRef = doc(dbFolha, 'registros_ponto', idRegistro);
 
+    const dadosAtualizar: any = {
+      funcionarioId: funcionario.id,
+      nomeFuncionario: funcionario.nome,
+      data: dataHojeStr,
+      [campoPonto]: horaParaBancoComSegundos,
+    };
+
+    if (coords) dadosAtualizar[`${campoPonto}_local`] = `https://maps.google.com/?q=${coords.lat},${coords.lng}`;
+    if (assinaturaBase64) dadosAtualizar.assinatura = assinaturaBase64;
+
+    // PASSO A: Atualiza imediatamente o estado da tela e o cache local (0ms de espera!)
+    const novoEstadoDia = { ...registroHoje, ...dadosAtualizar };
+    setRegistroHoje(novoEstadoDia);
+    salvarPontoHojeCache(funcionario.id, dataHojeStr, novoEstadoDia);
+    
+    setModalAssinatura(false);
+    setSucesso({ 
+      visivel: true, 
+      mensagem: 'Ponto registado com sucesso!', 
+      horaExata: horaParaBancoComSegundos.substring(0, 5) 
+    });
+
+    // PASSO B: Envia para o Firebase em segundo plano (se falhar por internet fraca, guarda na fila segura)
     try {
-      const dadosAtualizar: any = {
-        funcionarioId: funcionario.id,
-        nomeFuncionario: funcionario.nome,
-        data: dataHojeStr,
-        [campoPonto]: horaParaBancoComSegundos,
+      const docRef = doc(dbFolha, 'registros_ponto', idRegistro);
+      await setDoc(docRef, {
+        ...dadosAtualizar,
         ultimaAtualizacao: serverTimestamp()
-      };
-
-      if (coords) dadosAtualizar[`${campoPonto}_local`] = `https://maps.google.com/?q=${coords.lat},${coords.lng}`;
-      if (assinaturaBase64) dadosAtualizar.assinatura = assinaturaBase64;
-
-      await setDoc(docRef, dadosAtualizar, { merge: true });
-
-      setRegistroHoje({ ...registroHoje, ...dadosAtualizar });
-      setModalAssinatura(false);
-      
-      // UX: A hora de sucesso exibe sem segundos
-      setSucesso({ visivel: true, mensagem: 'Ponto registado com sucesso!', horaExata: horaParaBancoComSegundos.substring(0, 5) });
-
+      }, { merge: true });
     } catch (error) {
-      setErro("Falha ao comunicar com o servidor. Tenta novamente.");
+      // Guarda na fila offline com o horário exato da batida para reenvio automático
+      enfileirarBatidaOffline(idRegistro, dadosAtualizar);
     }
   };
 
   const dataFormatada = horaAtual.toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' });
-  const horaCompleta = horaAtual.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); // Removemos os segundos do relógio principal
+  const horaCompleta = horaAtual.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 
-  // 👁️ UX: Função helper para cortar os segundos da visualização
   const formatarVisual = (horaStr?: string) => horaStr ? horaStr.substring(0, 5) : '--:--';
 
   const CartaoHorario = ({ titulo, hora }: { titulo: string, hora?: string }) => {
@@ -273,7 +402,14 @@ export default function TerminalPontoPublico() {
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '15px 0' }}>
               <span style={{ fontSize: '64px', fontWeight: '900', letterSpacing: '-2px', lineHeight: '1', fontFamily: 'system-ui', color: 'white' }}>{horaCompleta}</span>
             </div>
-            <p style={{ margin: 0, color: '#64748b', fontSize: '13px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}><MapPin size={14} /> Sistema Integrado de Ponto</p>
+            <p style={{ margin: 0, color: '#64748b', fontSize: '13px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
+              <MapPin size={14} /> Sistema Integrado de Ponto
+              {offlineAviso && (
+                <span style={{ backgroundColor: '#f59e0b', color: '#0f172a', padding: '2px 8px', borderRadius: '12px', fontSize: '11px', fontWeight: 'bold', display: 'inline-flex', alignItems: 'center', gap: '4px', marginLeft: '6px' }}>
+                  <WifiOff size={11} /> Modo Offline Ativo
+                </span>
+              )}
+            </p>
           </div>
         </div>
 
@@ -297,10 +433,12 @@ export default function TerminalPontoPublico() {
                 </div>
               )}
 
-              <Button type="submit" style={{ height: '55px', backgroundColor: '#3b82f6', fontSize: '16px', borderRadius: '12px', fontWeight: 'bold' }}>Continuar <ChevronRight size={20} /></Button>
+              <Button type="submit" disabled={buscando} style={{ height: '55px', backgroundColor: '#3b82f6', fontSize: '16px', borderRadius: '12px', fontWeight: 'bold' }}>
+                {buscando ? 'A procurar...' : <>Continuar <ChevronRight size={20} /></>}
+              </Button>
             </form>
           ) : (
-            <div style={{ animation: 'fadeIn 0.5s' }}>
+            <div style={{ animation: 'fadeIn 0.3s' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '25px', paddingBottom: '20px', borderBottom: '1px solid #f1f5f9' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                   <div style={{ width: '45px', height: '45px', backgroundColor: '#f0fdf4', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><User size={24} color="#16a34a" /></div>
@@ -399,7 +537,6 @@ export default function TerminalPontoPublico() {
                             </div>
                           </div>
                           
-                          {/* 🕒 INSTRUÇÃO VISUAL DO DESCANSO NO BOTÃO DE VOLTAR DO ALMOÇO */}
                           {(!registroHoje?.entrada2 && registroHoje?.saida1) && (
                             <div style={{ fontSize: '12px', color: '#0369a1', backgroundColor: '#e0f2fe', padding: '10px', borderRadius: '8px', textAlign: 'center', border: '1px solid #bae6fd', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
                                <Coffee size={14}/> Lembra-te: O descanso obrigatório é de 1 hora.

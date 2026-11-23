@@ -6,7 +6,7 @@ import { dbFolha } from '../services/firebaseFolha';
 
 import { 
   Clock, Settings, CalendarDays, FileSpreadsheet, Search, CheckCircle2, AlertCircle, ExternalLink, CalendarX2,
-  TrendingUp, TrendingDown, AlertTriangle, UserX, CalendarPlus, Plane
+  TrendingUp, TrendingDown, AlertTriangle, UserX, CalendarPlus, Plane, Edit3
 } from 'lucide-react';
 import Button from '../components/ui/Button';
 import Input from '../components/ui/Input';
@@ -39,6 +39,23 @@ const formatarMinutosParaHoras = (totalMinutos: number) => {
   return `${String(horas).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
 };
 
+// 🔍 NOVA FUNÇÃO AUXILIAR: Identifica exatamente quais horários ficaram faltando no dia
+const identificarBatidasFaltantes = (reg: any): string => {
+  const temE1 = reg.entrada1 && reg.entrada1 !== '--:--';
+  const temS1 = reg.saida1 && reg.saida1 !== '--:--';
+  const temE2 = reg.entrada2 && reg.entrada2 !== '--:--';
+  const temS2 = reg.saida2 && reg.saida2 !== '--:--';
+
+  const faltantes: string[] = [];
+  if (!temE1) faltantes.push('Entrada');
+  if (!temS1) faltantes.push('Saída Almoço');
+  if (!temE2) faltantes.push('Retorno Almoço');
+  if (!temS2) faltantes.push('Saída Fim');
+
+  if (faltantes.length === 0) return 'Horário inconsistente';
+  return `Faltou: ${faltantes.join(', ')}`;
+};
+
 export default function GestaoPonto() {
   const [funcionarios, setFuncionarios] = useState<any[]>([]);
   const [registrosHoje, setRegistrosHoje] = useState<any[]>([]);
@@ -51,6 +68,7 @@ export default function GestaoPonto() {
 
   const [modalAberto, setModalAberto] = useState(false);
   const [funcEditando, setFuncEditando] = useState<any>(null);
+  const [dataEditando, setDataEditando] = useState<string>(''); // ✨ Guarda a data exata do registro em edição
   const [entrada1, setEntrada1] = useState('');
   const [saida1, setSaida1] = useState('');
   const [entrada2, setEntrada2] = useState('');
@@ -128,7 +146,7 @@ export default function GestaoPonto() {
   useEffect(() => {
     const mesAtual = dataFiltro.substring(0, 7);
     const unsub = onSnapshot(query(collection(dbFolha, 'registros_ponto'), where('data', '>=', `${mesAtual}-01`), where('data', '<=', `${mesAtual}-31`)), (snap) => {
-      setRegistrosMes(snap.docs.map(d => d.data()));
+      setRegistrosMes(snap.docs.map(d => ({ id: d.id, ...d.data() })));
     });
     return () => unsub();
   }, [dataFiltro]);
@@ -196,10 +214,15 @@ export default function GestaoPonto() {
     }
   };
 
-  const abrirModalEdicao = (func: any, registro: any) => {
-    setFuncEditando({ ...func, idRegistro: `${func.id}_${dataFiltro}` });
-    setEntrada1(extrairParaInput(registro?.entrada1)); setSaida1(extrairParaInput(registro?.saida1));
-    setEntrada2(extrairParaInput(registro?.entrada2)); setSaida2(extrairParaInput(registro?.saida2));
+  // ✨ Agora aceita abrir tanto na visão diária quanto diretamente a partir de uma pendência do Extrato Mensal
+  const abrirModalEdicao = (func: any, registro: any, dataEspecifica?: string) => {
+    const dataAlvo = dataEspecifica || registro?.data || dataFiltro;
+    setDataEditando(dataAlvo);
+    setFuncEditando({ ...func, idRegistro: `${func.id}_${dataAlvo}` });
+    setEntrada1(extrairParaInput(registro?.entrada1)); 
+    setSaida1(extrairParaInput(registro?.saida1));
+    setEntrada2(extrairParaInput(registro?.entrada2)); 
+    setSaida2(extrairParaInput(registro?.saida2));
     setCargaHorariaManual(registro?.cargaHorariaPrevista || jornadaPadrao.cargaHoraria);
     setJustificativa(registro?.justificativa || '');
     setModalAberto(true);
@@ -207,9 +230,10 @@ export default function GestaoPonto() {
 
   const salvarEdicaoPonto = async () => {
     if (!funcEditando) return;
+    const dataSalvar = dataEditando || dataFiltro;
     try {
       await setDoc(doc(dbFolha, 'registros_ponto', funcEditando.idRegistro), {
-        funcionarioId: funcEditando.id, nomeFuncionario: funcEditando.nome, data: dataFiltro,
+        funcionarioId: funcEditando.id, nomeFuncionario: funcEditando.nome, data: dataSalvar,
         entrada1, saida1, entrada2, saida2, cargaHorariaPrevista: cargaHorariaManual, justificativa,
         statusDia: justificativa || 'Ajustado', ultimaAtualizacao: serverTimestamp(), editadoManualmente: true
       }, { merge: true });
@@ -263,15 +287,16 @@ export default function GestaoPonto() {
     const diferencaMinutos = minutosTrabalhados - minutosEsperados;
     if (Math.abs(diferencaMinutos) <= 10) return { val: 0 }; // Tolerância 10 minutos
 
-    return { val: diferencaMinutos }; // Se for +, é extra. Se for -, é atraso.
+    return { val: diferencaMinutos, text: `${diferencaMinutos > 0 ? '+' : '-'}${formatarMinutosParaHoras(diferencaMinutos)}` };
   };
 
+  // ✨ ATUALIZADO: Agora guarda a lista completa dos dias incompletos (Data + O que faltou + Registro bruto para edição rápida)
   const calcularSaldoMensalDetalhado = (funcId: string, funcDataContratacao?: string) => {
     const registrosFunc = registrosMes.filter(r => r.funcionarioId === funcId);
     let totalExtras = 0;
     let totalAtrasos = 0;
     let diasFalta = 0;
-    let pendencias = 0;
+    const diasIncompletosLista: { data: string; dataFormatada: string; motivo: string; registro: any }[] = [];
 
     registrosFunc.forEach(reg => {
       const calculoDia = calcularBancoHorasDia(reg, funcDataContratacao);
@@ -283,14 +308,25 @@ export default function GestaoPonto() {
           else if (calculoDia.val < 0) totalAtrasos += Math.abs(calculoDia.val);
         }
       }
-      if (calculoDia?.erro) pendencias++;
+      if (calculoDia?.erro) {
+        diasIncompletosLista.push({
+          data: reg.data,
+          dataFormatada: reg.data.split('-').reverse().join('/'),
+          motivo: identificarBatidasFaltantes(reg),
+          registro: reg
+        });
+      }
     });
+
+    // Ordena cronologicamente do dia mais antigo para o mais recente
+    diasIncompletosLista.sort((a, b) => a.data.localeCompare(b.data));
 
     return { 
       extras: formatarMinutosParaHoras(totalExtras), 
       atrasos: formatarMinutosParaHoras(totalAtrasos), 
       faltas: diasFalta, 
-      pendencias 
+      pendencias: diasIncompletosLista.length,
+      diasIncompletosLista
     };
   };
 
@@ -344,7 +380,7 @@ export default function GestaoPonto() {
           </div>
 
           <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-            {/* 🚀 NOVO BOTÃO DE FÉRIAS / AFASTAMENTOS */}
+            {/* 🚀 BOTÃO DE FÉRIAS / AFASTAMENTOS */}
             <Button onClick={() => setModalLoteAberto(true)} style={{ backgroundColor: '#fdf4ff', color: '#c026d3', border: '1px solid #f5d0fe', display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 20px', borderRadius: '12px', fontWeight: 'bold' }}>
               <Plane size={16} /> Lançar Afastamento
             </Button>
@@ -436,7 +472,7 @@ export default function GestaoPonto() {
         )}
 
         {abaAtiva === 'banco' && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(350px, 1fr))', gap: '20px', animation: 'fadeIn 0.4s' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))', gap: '20px', animation: 'fadeIn 0.4s' }}>
             {funcionariosFiltrados.map(func => {
               const detalheMensal = calcularSaldoMensalDetalhado(func.id, func.dataContratacao);
 
@@ -451,9 +487,30 @@ export default function GestaoPonto() {
                     </div>
                   </div>
                   
+                  {/* ✨ NOVO BLOCO DETALHADO: Mostra exatamente quais dias ficaram incompletos, o que faltou e permite corrigir na hora */}
                   {detalheMensal.pendencias > 0 && (
-                     <div style={{ fontSize: '11px', color: '#b45309', backgroundColor: '#fffbeb', padding: '8px', borderRadius: '8px', border: '1px solid #fde68a', display: 'flex', gap: '6px', alignItems: 'center' }}>
-                       <AlertTriangle size={14}/> {detalheMensal.pendencias} dia(s) incompleto(s) no mês.
+                     <div style={{ backgroundColor: '#fffbeb', padding: '12px', borderRadius: '12px', border: '1px solid #fde68a', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                       <div style={{ fontSize: '12px', color: '#92400e', fontWeight: '800', display: 'flex', gap: '6px', alignItems: 'center' }}>
+                         <AlertTriangle size={15} color="#d97706" /> {detalheMensal.pendencias} dia(s) incompleto(s) no mês:
+                       </div>
+                       
+                       <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                         {detalheMensal.diasIncompletosLista.map((item, idx) => (
+                           <div key={idx} style={{ backgroundColor: 'white', padding: '8px 10px', borderRadius: '8px', border: '1px solid #fef3c7', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                             <div style={{ fontSize: '11px', lineHeight: '1.4' }}>
+                               <strong style={{ color: '#0f172a', display: 'block' }}>📅 Dia {item.dataFormatada}</strong>
+                               <span style={{ color: '#b45309', fontWeight: '600' }}>{item.motivo}</span>
+                             </div>
+                             <button 
+                               onClick={() => abrirModalEdicao(func, item.registro, item.data)}
+                               style={{ backgroundColor: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d', borderRadius: '6px', padding: '5px 8px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}
+                               title="Corrigir este dia agora"
+                             >
+                               <Edit3 size={12} /> Ajustar
+                             </button>
+                           </div>
+                         ))}
+                       </div>
                      </div>
                   )}
 
@@ -530,7 +587,7 @@ export default function GestaoPonto() {
       )}
 
       <ModalConfigPonto aberto={modalConfig} onClose={() => setModalConfig(false)} configEdit={configEdit} setConfigEdit={setConfigEdit} salvarConfiguracao={salvarConfiguracaoGlobal} isMobile={isMobile} />
-      <ModalEdicaoPonto aberto={modalAberto} onClose={() => setModalAberto(false)} funcEditando={funcEditando} dataFiltro={dataFiltro} entrada1={entrada1} setEntrada1={setEntrada1} saida1={saida1} setSaida1={setSaida1} entrada2={entrada2} setEntrada2={setEntrada2} saida2={saida2} setSaida2={setSaida2} cargaHorariaManual={cargaHorariaManual} setCargaHorariaManual={setCargaHorariaManual} justificativa={justificativa} setJustificativa={setJustificativa} salvarEdicaoPonto={salvarEdicaoPonto} isMobile={isMobile} />
+      <ModalEdicaoPonto aberto={modalAberto} onClose={() => setModalAberto(false)} funcEditando={funcEditando} dataFiltro={dataEditando || dataFiltro} entrada1={entrada1} setEntrada1={setEntrada1} saida1={saida1} setSaida1={setSaida1} entrada2={entrada2} setEntrada2={setEntrada2} saida2={saida2} setSaida2={setSaida2} cargaHorariaManual={cargaHorariaManual} setCargaHorariaManual={setCargaHorariaManual} justificativa={justificativa} setJustificativa={setJustificativa} salvarEdicaoPonto={salvarEdicaoPonto} isMobile={isMobile} />
       <ModalExportacaoPonto aberto={modalExport} onClose={() => setModalExport(false)} mesExport={mesExport} setMesExport={setMesExport} funcionarios={funcionarios} exportando={exportando} setExportando={setExportando} jornadaPadrao={jornadaPadrao} />
     </div>
   );

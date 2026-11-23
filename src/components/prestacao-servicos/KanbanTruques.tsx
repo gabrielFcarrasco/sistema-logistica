@@ -6,13 +6,12 @@ import { db } from '../../services/firebase';
 import { ArrowRight, Check, Paintbrush, Undo2, ClipboardCheck, FileDown } from 'lucide-react';
 import Button from '../ui/Button';
 
-// ✨ Componentes Isolados e Ferramentas importadas
+// Componentes Isolados e Ferramentas importadas
 import ModalChecklistJateamento from './ModalChecklistJateamento';
 import FormularioLancarTruque from './FormularioLancarTruque';
-import { baixarChecklistIndividual, baixarChecklistsDaSemana, gerarRelatorioTruques } from '../../utils/pdfTruques';
-
-// ✨ 1. Importar o novo Modal de Pintura
 import ModalRelatorioPintura from './ModalRelatorioPintura';
+import { baixarChecklistIndividual, baixarChecklistsDaSemana, gerarRelatorioTruques } from '../../utils/pdfTruques';
+import { gerarPdfRelatorioPintura } from '../../utils/pdfPintura';
 
 interface Props { setorAtivo: string; funcionarios: any[]; avisar: (msg: string, tipo?: 'sucesso'|'erro') => void; }
 
@@ -21,11 +20,11 @@ export default function KanbanTruques({ setorAtivo, funcionarios, avisar }: Prop
   const [idsOcultos, setIdsOcultos] = useState<string[]>([]);
   const [novoValorGalpao, setNovoValorGalpao] = useState('');
 
-  // Estados para o Modal de Jateamento (Existente)[cite: 6]
+  // Estados para o Modal de Jateamento
   const [modalChecklistAberto, setModalChecklistAberto] = useState(false);
   const [truqueParaChecklist, setTruqueParaChecklist] = useState<any>(null);
 
-  // ✨ 2. Novos Estados para o Modal de Relatório de Pintura
+  // Estados para o Modal de Relatório de Pintura
   const [modalPinturaAberto, setModalPinturaAberto] = useState(false);
   const [truqueParaPintura, setTruqueParaPintura] = useState<any>(null);
 
@@ -43,12 +42,6 @@ export default function KanbanTruques({ setorAtivo, funcionarios, avisar }: Prop
   const avancarParaPintura = async (id: string) => {
     try { await updateDoc(doc(db, 'truques_producao', id), { status: 'pronto_pintura' }); avisar("Liberado para Pintura."); } 
     catch (e) { avisar("Erro ao enviar para pintura.", "erro"); }
-  };
-
-  // Esta função não vai ser mais chamada pelo botão diretamente, pois o modal tratará disso, mas mantemos para histórico
-  const marcarComoPintado = async (id: string) => {
-    try { await updateDoc(doc(db, 'truques_producao', id), { status: 'pintado', dataPintura: serverTimestamp() }); avisar("Enviado ao Galpão."); } 
-    catch (e) { avisar("Erro.", "erro"); }
   };
 
   const voltarEtapa = async (id: string, statusAnterior: string) => {
@@ -104,7 +97,7 @@ export default function KanbanTruques({ setorAtivo, funcionarios, avisar }: Prop
       {/* COLUNAS DO KANBAN */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
         
-        {/* Coluna Jateamento (Mantida igual)[cite: 6] */}
+        {/* 1. Coluna Jateamento */}
         <div style={{ backgroundColor: '#f1f5f9', padding: '20px', borderRadius: '16px' }}>
           <h4 style={{ margin: '0 0 15px 0', color: '#334155' }}>1. Lavagem / Jateamento ({truquesAguardandoJateamento.length})</h4>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxHeight: '250px', overflowY: 'auto' }}>
@@ -119,7 +112,7 @@ export default function KanbanTruques({ setorAtivo, funcionarios, avisar }: Prop
           </div>
         </div>
         
-        {/* Coluna PM (Mantida igual)[cite: 6] */}
+        {/* 2. Coluna PM */}
         <div style={{ backgroundColor: '#fffbeb', padding: '20px', borderRadius: '16px' }}>
           <h4 style={{ margin: '0 0 15px 0', color: '#b45309' }}>2. Partículas Magnéticas (PM) ({truquesAguardandoPM.length})</h4>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxHeight: '200px', overflowY: 'auto' }}>
@@ -146,7 +139,7 @@ export default function KanbanTruques({ setorAtivo, funcionarios, avisar }: Prop
           </div>
         </div>
 
-        {/* Coluna Pintura (ATUALIZADA) */}
+        {/* 3. Coluna Pintura */}
         <div style={{ backgroundColor: '#eff6ff', padding: '20px', borderRadius: '16px' }}>
           <h4 style={{ margin: '0 0 15px 0', color: '#1d4ed8', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Paintbrush size={18} /> 3. Pintura ({truquesAguardandoPintura.length})
@@ -161,7 +154,6 @@ export default function KanbanTruques({ setorAtivo, funcionarios, avisar }: Prop
                   <Button onClick={() => voltarEtapa(t.id, 'analisado_pm')} style={{ backgroundColor: '#f1f5f9', color: '#64748b', padding: '8px 10px' }} title="Voltar para PM">
                     <Undo2 size={16}/>
                   </Button>
-                  {/* ✨ 3. O botão agora abre o Modal em vez de apenas marcar como pintado */}
                   <Button onClick={() => { setTruqueParaPintura(t); setModalPinturaAberto(true); }} style={{ backgroundColor: '#10b981', padding: '8px 12px', flex: 1 }}>
                     Aprovar Pintura <Check size={14}/>
                   </Button>
@@ -171,7 +163,7 @@ export default function KanbanTruques({ setorAtivo, funcionarios, avisar }: Prop
           </div>
         </div>
 
-        {/* Coluna Galpão (Mantida igual)[cite: 6] */}
+        {/* 4. Coluna Galpão (Com botão de baixar Ficha de Pintura em PDF) */}
         <div style={{ backgroundColor: '#f0fdf4', padding: '20px', borderRadius: '16px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px' }}>
             <h4 style={{ margin: 0, color: '#166534' }}>4. Galpão ({truquesConcluidos.length})</h4>
@@ -186,6 +178,16 @@ export default function KanbanTruques({ setorAtivo, funcionarios, avisar }: Prop
               <div key={t.id} style={{ backgroundColor: 'white', padding: '10px 15px', borderRadius: '8px', border: '1px solid #86efac', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <span style={{ fontWeight: 'bold', color: '#15803d' }}>{t.identificacao}</span>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  {/* Botão de Download da Ficha de Pintura em PDF */}
+                  {t.possuiRelatorioPintura && (
+                    <button 
+                      onClick={() => gerarPdfRelatorioPintura(t)} 
+                      style={{ background: 'none', border: 'none', color: '#2563eb', cursor: 'pointer', display: 'flex', alignItems: 'center' }} 
+                      title="Baixar Ficha de Pintura (PDF)"
+                    >
+                      <FileDown size={18} />
+                    </button>
+                  )}
                   <Button onClick={() => voltarEtapa(t.id, 'pronto_pintura')} style={{ backgroundColor: 'transparent', color: '#15803d', padding: '4px', border: 'none' }} title="Desfazer (Voltar para Pintura)">
                     <Undo2 size={16}/>
                   </Button>
@@ -207,7 +209,6 @@ export default function KanbanTruques({ setorAtivo, funcionarios, avisar }: Prop
         avisar={avisar}
       />
 
-      {/* ✨ 4. Componente do Modal de Relatório de Pintura */}
       <ModalRelatorioPintura 
         aberto={modalPinturaAberto}
         truque={truqueParaPintura}
