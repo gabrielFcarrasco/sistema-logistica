@@ -1,6 +1,6 @@
 // src/components/ponto/ModalConfigPonto.tsx
 import { useState } from 'react';
-import { X, Save, MapPin, Map } from 'lucide-react';
+import { X, Save, MapPin, Map, CalendarClock } from 'lucide-react';
 import { GoogleMap, useLoadScript, Marker } from '@react-google-maps/api';
 import Button from '../ui/Button';
 import Input from '../ui/Input';
@@ -14,22 +14,18 @@ interface Props {
   isMobile: boolean;
 }
 
-// 🗺️ INTEGRAÇÃO GOOGLE MAPS: Configuração padrão de visualização inicial do mapa (Centro de São Paulo)
 const centroPadrao = { lat: -23.5505, lng: -46.6333 };
 const mapContainerStyle = { width: '100%', height: '300px', borderRadius: '12px', marginTop: '10px' };
 
 export default function ModalConfigPonto({ aberto, onClose, configEdit, setConfigEdit, salvarConfiguracao, isMobile }: Props) {
-  // 🗺️ INTEGRAÇÃO GOOGLE MAPS: Carregamento do script oficial (Cole sua API KEY aqui)
   const { isLoaded } = useLoadScript({
     googleMapsApiKey: "AIzaSyAadQhUNxS5dxQ78AHKgXBxSLXxAeFA-Ac" 
   });
 
-  // Estado para controlar qual galpão estamos escolhendo no mapa no momento
   const [selecionandoMapa, setSelecionandoMapa] = useState<'local1' | 'local2' | null>(null);
 
   if (!aberto) return null;
 
-  // Função disparada quando você clica em cima de uma rua ou prédio no mapa
   const lidarComCliqueNoMapa = (evento: any) => {
     const lat = evento.latLng.lat().toFixed(6);
     const lng = evento.latLng.lng().toFixed(6);
@@ -40,7 +36,6 @@ export default function ModalConfigPonto({ aberto, onClose, configEdit, setConfi
       setConfigEdit({ ...configEdit, latOficial2: lat, lngOficial2: lng });
     }
     
-    // Fecha o mapa após a escolha
     setSelecionandoMapa(null);
   };
 
@@ -60,7 +55,7 @@ export default function ModalConfigPonto({ aberto, onClose, configEdit, setConfi
           <Input type="time" label="Hora de Entrada" value={configEdit.entrada || ''} onChange={e => setConfigEdit({...configEdit, entrada: e.target.value})} />
           <Input type="time" label="Saída Almoço" value={configEdit.saidaAlmoco || ''} onChange={e => setConfigEdit({...configEdit, saidaAlmoco: e.target.value})} />
           <Input type="time" label="Retorno Almoço" value={configEdit.retornoAlmoco || ''} onChange={e => setConfigEdit({...configEdit, retornoAlmoco: e.target.value})} />
-          <Input type="time" label="Saída Fim" value={configEdit.saidaFim || ''} onChange={e => setConfigEdit({...configEdit, saidaFim: e.target.value})} />
+          <Input type="time" label="Saída Fim (Atual)" value={configEdit.saidaFim || ''} onChange={e => setConfigEdit({...configEdit, saidaFim: e.target.value})} />
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', marginBottom: '20px' }}>
@@ -68,11 +63,41 @@ export default function ModalConfigPonto({ aberto, onClose, configEdit, setConfi
             <Input type="time" label="Limite para Atraso" value={configEdit.limiteAtraso || ''} onChange={e => setConfigEdit({...configEdit, limiteAtraso: e.target.value})} />
           </div>
           <div style={{ backgroundColor: '#f0fdf4', padding: '10px', borderRadius: '12px', border: '1px solid #bbf7d0' }}>
-            <Input type="time" label="Carga Horária" value={configEdit.cargaHoraria || ''} onChange={e => setConfigEdit({...configEdit, cargaHoraria: e.target.value})} />
+            <Input type="time" label="Carga Horária Base (Anterior)" value={configEdit.cargaHoraria || ''} onChange={e => setConfigEdit({...configEdit, cargaHoraria: e.target.value})} />
           </div>
         </div>
 
-        {/* 🗺️ MÓDULO DE CERCA VIRTUAL INTERATIVO */}
+        {/* TRANSIÇÃO PROGRAMADA DE CARGA HORÁRIA (FIM DA ESCALA 6x1) */}
+        <div style={{ backgroundColor: '#faf5ff', padding: '15px', borderRadius: '12px', border: '1px solid #e9d5ff', marginBottom: '20px' }}>
+          <h4 style={{ margin: '0 0 6px 0', fontSize: '14px', color: '#6b21a8', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <CalendarClock size={16} /> Mudança Programada de Carga Horária (Vigência)
+          </h4>
+          <p style={{ margin: '0 0 12px 0', fontSize: '12px', color: '#7e22ce', lineHeight: '1.4' }}>
+            Dias anteriores à data de início mantêm automaticamente <strong>{configEdit.cargaHoraria || '08:48'}</strong> sem gerar horas extras retroativas.
+          </p>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '10px' }}>
+            <Input 
+              type="date" 
+              label="Início da Nova Carga" 
+              value={configEdit.dataVigenciaNovaCarga || ''} 
+              onChange={e => setConfigEdit({...configEdit, dataVigenciaNovaCarga: e.target.value})} 
+            />
+            <Input 
+              type="time" 
+              label="Nova Carga Horária" 
+              value={configEdit.novaCargaHoraria || ''} 
+              onChange={e => setConfigEdit({...configEdit, novaCargaHoraria: e.target.value})} 
+            />
+          </div>
+          <Input 
+            type="time" 
+            label="Nova Saída Fim (Opcional - Exibição)" 
+            value={configEdit.novaSaidaFim || ''} 
+            onChange={e => setConfigEdit({...configEdit, novaSaidaFim: e.target.value})} 
+          />
+        </div>
+
+        {/* MÓDULO DE CERCA VIRTUAL INTERATIVO */}
         <div style={{ backgroundColor: '#eff6ff', padding: '15px', borderRadius: '12px', border: '1px solid #bfdbfe', marginBottom: '30px' }}>
           <h4 style={{ margin: '0 0 15px 0', fontSize: '14px', color: '#1e3a8a', display: 'flex', alignItems: 'center', gap: '6px' }}>
             <MapPin size={16} /> Locais Permitidos (Geocerca)
@@ -81,9 +106,9 @@ export default function ModalConfigPonto({ aberto, onClose, configEdit, setConfi
           {/* GALPÃO 1 */}
           <div style={{ marginBottom: '20px', padding: '10px', backgroundColor: 'white', borderRadius: '8px', border: '1px solid #cbd5e1' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-              <strong style={{fontSize: '12px', color: '#3b82f6'}}>📌 Galpão Principal (Local 1)</strong>
+              <strong style={{fontSize: '12px', color: '#3b82f6'}}>Galpão Principal (Local 1)</strong>
               <Button type="button" onClick={() => setSelecionandoMapa('local1')} style={{ padding: '6px 12px', fontSize: '11px', height: 'auto', backgroundColor: '#e0e7ff', color: '#4f46e5', border: '1px solid #c7d2fe' }}>
-                <Map size={12} style={{marginRight: '4px'}}/> Buscar no Mapa
+                 Buscar no Mapa
               </Button>
             </div>
             
@@ -107,9 +132,9 @@ export default function ModalConfigPonto({ aberto, onClose, configEdit, setConfi
           {/* GALPÃO 2 */}
           <div style={{ marginBottom: '20px', padding: '10px', backgroundColor: 'white', borderRadius: '8px', border: '1px solid #cbd5e1' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-              <strong style={{fontSize: '12px', color: '#3b82f6'}}>📌 Galpão Secundário (Local 2)</strong>
+              <strong style={{fontSize: '12px', color: '#3b82f6'}}>Galpão Secundário (Local 2)</strong>
               <Button type="button" onClick={() => setSelecionandoMapa('local2')} style={{ padding: '6px 12px', fontSize: '11px', height: 'auto', backgroundColor: '#e0e7ff', color: '#4f46e5', border: '1px solid #c7d2fe' }}>
-                <Map size={12} style={{marginRight: '4px'}}/> Buscar no Mapa
+                 Buscar no Mapa
               </Button>
             </div>
             

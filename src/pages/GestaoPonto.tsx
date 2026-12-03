@@ -18,7 +18,15 @@ import ModalEdicaoPonto from '../components/ponto/ModalEdicaoPonto';
 import ModalExportacaoPonto from '../components/ponto/ModalExportacaoPonto';
 
 const JORNADA_INICIAL = { 
-  entrada: '08:00', saidaAlmoco: '12:00', retornoAlmoco: '13:00', saidaFim: '17:48', limiteAtraso: '08:30', cargaHoraria: '08:48',
+  entrada: '08:00', 
+  saidaAlmoco: '12:00', 
+  retornoAlmoco: '13:00', 
+  saidaFim: '17:48', 
+  limiteAtraso: '08:30', 
+  cargaHoraria: '08:48',
+  dataVigenciaNovaCarga: '2026-12-16',
+  novaCargaHoraria: '08:24',
+  novaSaidaFim: '17:24',
   latOficial: '', lngOficial: '', latOficial2: '', lngOficial2: '', raioMetros: '50'
 };
 
@@ -39,7 +47,6 @@ const formatarMinutosParaHoras = (totalMinutos: number) => {
   return `${String(horas).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
 };
 
-// 🔍 NOVA FUNÇÃO AUXILIAR: Identifica exatamente quais horários ficaram faltando no dia
 const identificarBatidasFaltantes = (reg: any): string => {
   const temE1 = reg.entrada1 && reg.entrada1 !== '--:--';
   const temS1 = reg.saida1 && reg.saida1 !== '--:--';
@@ -68,11 +75,12 @@ export default function GestaoPonto() {
 
   const [modalAberto, setModalAberto] = useState(false);
   const [funcEditando, setFuncEditando] = useState<any>(null);
-  const [dataEditando, setDataEditando] = useState<string>(''); // ✨ Guarda a data exata do registro em edição
+  const [dataEditando, setDataEditando] = useState<string>('');
   const [entrada1, setEntrada1] = useState('');
   const [saida1, setSaida1] = useState('');
   const [entrada2, setEntrada2] = useState('');
   const [saida2, setSaida2] = useState('');
+  const [horasAbonadas, setHorasAbonadas] = useState('');
   const [justificativa, setJustificativa] = useState('');
   const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
 
@@ -91,7 +99,6 @@ export default function GestaoPonto() {
 
   const [notificacao, setNotificacao] = useState<{msg: string, tipo: 'sucesso' | 'erro'} | null>(null);
 
-  // 🚀 ESTADOS DO MODAL DE FÉRIAS / AFASTAMENTO EM LOTE
   const [modalLoteAberto, setModalLoteAberto] = useState(false);
   const [loteFuncId, setLoteFuncId] = useState('');
   const [loteTipo, setLoteTipo] = useState('Férias');
@@ -112,16 +119,30 @@ export default function GestaoPonto() {
   const formatarHoraLimpa = (hora?: string) => hora && hora !== '--:--' ? hora.substring(0, 5) : '--:--';
   const extrairParaInput = (hora?: string) => hora && hora !== '--:--' ? hora.substring(0, 5) : '';
 
+  // Resolve a carga horária prevista para uma data específica respeitando a vigência (16/12/2026)
+  const obterCargaHorariaDoDia = (dataStr: string, registro?: any): string => {
+    if (registro?.cargaHorariaPrevista) return registro.cargaHorariaPrevista;
+    if (
+      jornadaPadrao.dataVigenciaNovaCarga &&
+      jornadaPadrao.novaCargaHoraria &&
+      dataStr >= jornadaPadrao.dataVigenciaNovaCarga
+    ) {
+      return jornadaPadrao.novaCargaHoraria;
+    }
+    return jornadaPadrao.cargaHoraria;
+  };
+
   useEffect(() => {
     const buscarConfiguracoes = async () => {
       try {
         const docRef = doc(dbFolha, 'configuracoes', 'jornada_padrao');
         const docSnap = await getDoc(docRef);
         if (docSnap.exists()) {
-          setJornadaPadrao(docSnap.data() as any);
-          setConfigEdit(docSnap.data() as any);
+          const dados = { ...JORNADA_INICIAL, ...docSnap.data() };
+          setJornadaPadrao(dados);
+          setConfigEdit(dados);
         }
-      } catch (e) { console.error("Erro."); }
+      } catch (e) { console.error("Erro ao buscar configurações."); }
     };
     buscarConfiguracoes();
     const handleResize = () => setIsMobile(window.innerWidth < 768);
@@ -158,7 +179,6 @@ export default function GestaoPonto() {
     return () => unsub();
   }, [dataFiltro]);
 
-  // Função herdada para quando se clica num botão de falta rápida no cartão
   const lancarAusencia = (funcId: string, funcNome: string, tipo: string) => {
     setLoteFuncId(funcId);
     setLoteTipo(tipo);
@@ -167,7 +187,6 @@ export default function GestaoPonto() {
     setModalLoteAberto(true);
   };
 
-  // 🚀 O MOTOR DE FÉRIAS E ATESTADOS EM LOTE
   const processarLancamentoLote = async () => {
     if (!loteFuncId) return mostrarAviso("Selecione um colaborador.", "erro");
     if (loteInicio > loteFim) return mostrarAviso("A data de início não pode ser superior à data de fim.", "erro");
@@ -179,7 +198,6 @@ export default function GestaoPonto() {
       let dataAtual = new Date(`${loteInicio}T12:00:00`);
       const dataFinal = new Date(`${loteFim}T12:00:00`);
 
-      // Assinatura automática do RH
       let assinaturaAutomatica = loteTipo !== 'Falta' ? `Sistema: Registo em Lote RH (${loteTipo})` : null;
 
       while (dataAtual <= dataFinal) {
@@ -196,13 +214,11 @@ export default function GestaoPonto() {
 
         await setDoc(doc(dbFolha, 'registros_ponto', `${func.id}_${diaISO}`), dadosSalvar, { merge: true });
         
-        // Avança um dia
         dataAtual.setDate(dataAtual.getDate() + 1); 
       }
 
       mostrarAviso(`"${loteTipo}" registado(a) com sucesso de ${loteInicio.split('-').reverse().join('/')} até ${loteFim.split('-').reverse().join('/')}!`, 'sucesso');
       
-      // Limpa os dados do modal e fecha
       setModalLoteAberto(false);
       setLoteFuncId('');
       setLoteTipo('Férias');
@@ -214,7 +230,6 @@ export default function GestaoPonto() {
     }
   };
 
-  // ✨ Agora aceita abrir tanto na visão diária quanto diretamente a partir de uma pendência do Extrato Mensal
   const abrirModalEdicao = (func: any, registro: any, dataEspecifica?: string) => {
     const dataAlvo = dataEspecifica || registro?.data || dataFiltro;
     setDataEditando(dataAlvo);
@@ -223,7 +238,8 @@ export default function GestaoPonto() {
     setSaida1(extrairParaInput(registro?.saida1));
     setEntrada2(extrairParaInput(registro?.entrada2)); 
     setSaida2(extrairParaInput(registro?.saida2));
-    setCargaHorariaManual(registro?.cargaHorariaPrevista || jornadaPadrao.cargaHoraria);
+    setCargaHorariaManual(obterCargaHorariaDoDia(dataAlvo, registro));
+    setHorasAbonadas(extrairParaInput(registro?.horasAbonadas));
     setJustificativa(registro?.justificativa || '');
     setModalAberto(true);
   };
@@ -233,12 +249,22 @@ export default function GestaoPonto() {
     const dataSalvar = dataEditando || dataFiltro;
     try {
       await setDoc(doc(dbFolha, 'registros_ponto', funcEditando.idRegistro), {
-        funcionarioId: funcEditando.id, nomeFuncionario: funcEditando.nome, data: dataSalvar,
-        entrada1, saida1, entrada2, saida2, cargaHorariaPrevista: cargaHorariaManual, justificativa,
-        statusDia: justificativa || 'Ajustado', ultimaAtualizacao: serverTimestamp(), editadoManualmente: true
+        funcionarioId: funcEditando.id, 
+        nomeFuncionario: funcEditando.nome, 
+        data: dataSalvar,
+        entrada1, 
+        saida1, 
+        entrada2, 
+        saida2, 
+        cargaHorariaPrevista: cargaHorariaManual,
+        horasAbonadas: horasAbonadas || '',
+        justificativa,
+        statusDia: justificativa || 'Ajustado', 
+        ultimaAtualizacao: serverTimestamp(), 
+        editadoManualmente: true
       }, { merge: true });
       setModalAberto(false);
-      mostrarAviso("Ponto ajustado manualmente!", "sucesso");
+      mostrarAviso("Ponto e comprovante salvos com sucesso!", "sucesso");
     } catch (error) { mostrarAviso("Erro ao salvar.", "erro"); }
   };
 
@@ -253,22 +279,30 @@ export default function GestaoPonto() {
     const dataAlvo = registro?.data || dataRef;
     
     if (funcDataContratacao && dataAlvo && dataAlvo < funcDataContratacao) {
-      return { val: 0, ignorar: true }; // Pré-contrato
+      return { val: 0, ignorar: true };
     }
 
     if (!registro) return { val: 0 };
 
     if (registro.statusDia === 'Falta') {
-      return { val: 0, isFalta: true }; // Falta é tratada como Dia Perdido, não horas negativas
+      return { val: 0, isFalta: true };
     }
     
-    // Todos estes cenários não geram débito nem crédito
-    const tiposAbonados = ['Atestado Médico', 'Falta Justificada', 'Comprovante de Horas', 'Acordo (Pago/Abonado)', 'Férias', 'Licença'];
-    if (tiposAbonados.includes(registro.statusDia) || tiposAbonados.includes(registro.justificativa)) {
+    // Abonos de dia inteiro
+    const tiposAbonoIntegral = ['Atestado Médico', 'Falta Justificada', 'Acordo (Pago/Abonado)', 'Férias', 'Licença'];
+    if (tiposAbonoIntegral.includes(registro.statusDia) || tiposAbonoIntegral.includes(registro.justificativa)) {
       return { val: 0 }; 
     }
 
-    const minutosEsperados = converterParaMinutos(registro.cargaHorariaPrevista || jornadaPadrao.cargaHoraria);
+    // Compatibilidade retroativa: se marcado como "Comprovante de Horas" sem horasAbonadas específicas, abona o dia
+    const minAbonados = converterParaMinutos(registro.horasAbonadas);
+    if ((registro.statusDia === 'Comprovante de Horas' || registro.justificativa === 'Comprovante de Horas') && minAbonados === 0) {
+      return { val: 0 };
+    }
+
+    const cargaStr = obterCargaHorariaDoDia(dataAlvo, registro);
+    const minutosEsperados = converterParaMinutos(cargaStr);
+
     const e1 = converterParaMinutos(registro.entrada1); const s1 = converterParaMinutos(registro.saida1);
     const e2 = converterParaMinutos(registro.entrada2); const s2 = converterParaMinutos(registro.saida2);
 
@@ -276,7 +310,7 @@ export default function GestaoPonto() {
     const diaPassado = registro.data < hojeString;
     const temSaidaFinal = registro.saida2 && registro.saida2 !== '--:--';
     
-    if (!diaPassado && !temSaidaFinal) return null; // Dia ainda a decorrer
+    if (!diaPassado && !temSaidaFinal && minAbonados === 0) return null;
     if (diaPassado && batidasValidas.length % 2 !== 0) return { val: 0, erro: true }; 
 
     let minutosTrabalhados = 0;
@@ -284,13 +318,17 @@ export default function GestaoPonto() {
         minutosTrabalhados += (batidasValidas[i + 1] - batidasValidas[i]);
     }
 
-    const diferencaMinutos = minutosTrabalhados - minutosEsperados;
-    if (Math.abs(diferencaMinutos) <= 10) return { val: 0 }; // Tolerância 10 minutos
+    // Soma as horas do comprovante limitando ao teto da jornada diária (não gera hora extra via abono)
+    const minutosConsiderados = minAbonados > 0
+      ? Math.max(minutosTrabalhados, Math.min(minutosEsperados, minutosTrabalhados + minAbonados))
+      : minutosTrabalhados;
+
+    const diferencaMinutos = minutosConsiderados - minutosEsperados;
+    if (Math.abs(diferencaMinutos) <= 10) return { val: 0 }; // Tolerância legal de 10 minutos (Art. 58, § 1º CLT)
 
     return { val: diferencaMinutos, text: `${diferencaMinutos > 0 ? '+' : '-'}${formatarMinutosParaHoras(diferencaMinutos)}` };
   };
 
-  // ✨ ATUALIZADO: Agora guarda a lista completa dos dias incompletos (Data + O que faltou + Registro bruto para edição rápida)
   const calcularSaldoMensalDetalhado = (funcId: string, funcDataContratacao?: string) => {
     const registrosFunc = registrosMes.filter(r => r.funcionarioId === funcId);
     let totalExtras = 0;
@@ -318,7 +356,6 @@ export default function GestaoPonto() {
       }
     });
 
-    // Ordena cronologicamente do dia mais antigo para o mais recente
     diasIncompletosLista.sort((a, b) => a.data.localeCompare(b.data));
 
     return { 
@@ -352,6 +389,12 @@ export default function GestaoPonto() {
     }
   });
 
+  // Exibe no cabeçalho a carga e saída correspondente à data selecionada no filtro
+  const cargaExibicaoHeader = obterCargaHorariaDoDia(dataFiltro);
+  const saidaExibicaoHeader = (jornadaPadrao.dataVigenciaNovaCarga && dataFiltro >= jornadaPadrao.dataVigenciaNovaCarga && jornadaPadrao.novaSaidaFim)
+    ? jornadaPadrao.novaSaidaFim
+    : jornadaPadrao.saidaFim;
+
   if (carregando) return <div style={{ padding: '40px', textAlign: 'center', color: '#64748b' }}>A sincronizar sistemas de RH...</div>;
 
   return (
@@ -375,12 +418,13 @@ export default function GestaoPonto() {
                 <h1 style={{ fontSize: isMobile ? '22px' : '28px', color: '#0f172a', margin: '0 0 4px 0', fontWeight: '800', letterSpacing: '-0.5px' }}>Gestão de Ponto</h1>
                 <button onClick={() => setModalConfig(true)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#94a3b8', padding: '5px' }} title="Configurar Quadro"><Settings size={22} /></button>
               </div>
-              <p style={{ margin: 0, fontSize: '14px', color: '#64748b', fontWeight: '500' }}>Jornada Oficial: <strong style={{ color: '#475569' }}>{jornadaPadrao.entrada} - {jornadaPadrao.saidaFim}</strong></p>
+              <p style={{ margin: 0, fontSize: '14px', color: '#64748b', fontWeight: '500' }}>
+                Jornada Oficial: <strong style={{ color: '#475569' }}>{jornadaPadrao.entrada} - {saidaExibicaoHeader}</strong> (Carga: <strong>{cargaExibicaoHeader}</strong>)
+              </p>
             </div>
           </div>
 
           <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-            {/* 🚀 BOTÃO DE FÉRIAS / AFASTAMENTOS */}
             <Button onClick={() => setModalLoteAberto(true)} style={{ backgroundColor: '#fdf4ff', color: '#c026d3', border: '1px solid #f5d0fe', display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 20px', borderRadius: '12px', fontWeight: 'bold' }}>
               <Plane size={16} /> Lançar Afastamento
             </Button>
@@ -487,7 +531,6 @@ export default function GestaoPonto() {
                     </div>
                   </div>
                   
-                  {/* ✨ NOVO BLOCO DETALHADO: Mostra exatamente quais dias ficaram incompletos, o que faltou e permite corrigir na hora */}
                   {detalheMensal.pendencias > 0 && (
                      <div style={{ backgroundColor: '#fffbeb', padding: '12px', borderRadius: '12px', border: '1px solid #fde68a', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                        <div style={{ fontSize: '12px', color: '#92400e', fontWeight: '800', display: 'flex', gap: '6px', alignItems: 'center' }}>
@@ -498,7 +541,7 @@ export default function GestaoPonto() {
                          {detalheMensal.diasIncompletosLista.map((item, idx) => (
                            <div key={idx} style={{ backgroundColor: 'white', padding: '8px 10px', borderRadius: '8px', border: '1px solid #fef3c7', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
                              <div style={{ fontSize: '11px', lineHeight: '1.4' }}>
-                               <strong style={{ color: '#0f172a', display: 'block' }}>📅 Dia {item.dataFormatada}</strong>
+                               <strong style={{ color: '#0f172a', display: 'block' }}>Dia {item.dataFormatada}</strong>
                                <span style={{ color: '#b45309', fontWeight: '600' }}>{item.motivo}</span>
                              </div>
                              <button 
@@ -538,7 +581,7 @@ export default function GestaoPonto() {
 
       </div>
 
-      {/* 🚀 NOVO MODAL: LANÇAMENTO DE FÉRIAS E AFASTAMENTOS */}
+      {/* MODAL DE LANÇAMENTO DE FÉRIAS E AFASTAMENTOS */}
       {modalLoteAberto && (
         <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15,23,42,0.85)', zIndex: 999999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px' }}>
            <div style={{ backgroundColor: 'white', borderRadius: '24px', padding: '30px', maxWidth: '450px', width: '100%', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.5)', animation: 'fadeIn 0.3s' }}>
@@ -587,7 +630,7 @@ export default function GestaoPonto() {
       )}
 
       <ModalConfigPonto aberto={modalConfig} onClose={() => setModalConfig(false)} configEdit={configEdit} setConfigEdit={setConfigEdit} salvarConfiguracao={salvarConfiguracaoGlobal} isMobile={isMobile} />
-      <ModalEdicaoPonto aberto={modalAberto} onClose={() => setModalAberto(false)} funcEditando={funcEditando} dataFiltro={dataEditando || dataFiltro} entrada1={entrada1} setEntrada1={setEntrada1} saida1={saida1} setSaida1={setSaida1} entrada2={entrada2} setEntrada2={setEntrada2} saida2={saida2} setSaida2={setSaida2} cargaHorariaManual={cargaHorariaManual} setCargaHorariaManual={setCargaHorariaManual} justificativa={justificativa} setJustificativa={setJustificativa} salvarEdicaoPonto={salvarEdicaoPonto} isMobile={isMobile} />
+      <ModalEdicaoPonto aberto={modalAberto} onClose={() => setModalAberto(false)} funcEditando={funcEditando} dataFiltro={dataEditando || dataFiltro} entrada1={entrada1} setEntrada1={setEntrada1} saida1={saida1} setSaida1={setSaida1} entrada2={entrada2} setEntrada2={setEntrada2} saida2={saida2} setSaida2={setSaida2} cargaHorariaManual={cargaHorariaManual} setCargaHorariaManual={setCargaHorariaManual} horasAbonadas={horasAbonadas} setHorasAbonadas={setHorasAbonadas} justificativa={justificativa} setJustificativa={setJustificativa} salvarEdicaoPonto={salvarEdicaoPonto} isMobile={isMobile} />
       <ModalExportacaoPonto aberto={modalExport} onClose={() => setModalExport(false)} mesExport={mesExport} setMesExport={setMesExport} funcionarios={funcionarios} exportando={exportando} setExportando={setExportando} jornadaPadrao={jornadaPadrao} />
     </div>
   );
