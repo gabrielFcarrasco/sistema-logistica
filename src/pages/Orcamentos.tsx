@@ -10,7 +10,7 @@ import logoCarvalho from '../assets/logopdf.png';
 import { 
   FileSignature, CheckCircle2, AlertCircle, 
   Plus, Trash2, Calculator, Download, Briefcase, Users, Edit3, X,
-  Percent, DollarSign, Copy, Search, Clock, CreditCard, Truck
+  Percent, DollarSign, Copy, Search, Clock, CreditCard, Truck, Loader2
 } from 'lucide-react';
 import Button from '../components/ui/Button';
 import Input from '../components/ui/Input';
@@ -20,16 +20,18 @@ interface ItemOrcamento {
   unidade?: string;
   descricao: string;
   valorUnitario: number;
-  descontoItem?: number; // Desconto percentual opcional por item
+  descontoItem?: number;
 }
 
 type StatusOrcamento = 'Pendente' | 'Em Negociação' | 'Aprovado' | 'Recusado';
 
 export default function Orcamentos() {
-  const { setorAtivo } = useOutletContext<{ setorAtivo: string }>();
+  const outletContext = useOutletContext<{ setorAtivo?: string } | null>();
+  const setorAtivo = outletContext?.setorAtivo || 'geral';
 
   const [abaAtiva, setAbaAtiva] = useState<'novo' | 'historico'>('novo');
   const [notificacao, setNotificacao] = useState<{msg: string, tipo: 'sucesso' | 'erro'} | null>(null);
+  const [salvando, setSalvando] = useState(false);
 
   // Controle de Edição
   const [orcamentoEditandoId, setOrcamentoEditandoId] = useState<string | null>(null);
@@ -65,30 +67,35 @@ export default function Orcamentos() {
 
   const avisar = (msg: string, tipo: 'sucesso' | 'erro' = 'sucesso') => {
     setNotificacao({ msg, tipo });
-    setTimeout(() => setNotificacao(null), 4000);
+    setTimeout(() => setNotificacao(null), 5000);
   };
 
   useEffect(() => {
-    if (!setorAtivo) return;
+    const qOrcamentos = outletContext?.setorAtivo
+      ? query(collection(db, 'orcamentos'), where('setorId', '==', outletContext.setorAtivo))
+      : query(collection(db, 'orcamentos'));
 
-    const qOrcamentos = query(collection(db, 'orcamentos'), where('setorId', '==', setorAtivo));
     const unsubOrcamentos = onSnapshot(qOrcamentos, (snap) => {
       const lista = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-      lista.sort((a: any, b: any) => (b.dataEmissao?.toMillis() || 0) - (a.dataEmissao?.toMillis() || 0));
+      lista.sort((a: any, b: any) => (b.dataEmissao?.toMillis?.() || 0) - (a.dataEmissao?.toMillis?.() || 0));
       setHistoricoOrcamentos(lista);
+    }, (err) => {
+      console.error("Erro ao carregar orçamentos:", err);
     });
 
     const unsubClientes = onSnapshot(collection(db, 'clientes'), (snap) => {
       setClientesSalvos(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+    }, (err) => {
+      console.error("Erro ao carregar clientes:", err);
     });
 
     return () => { unsubOrcamentos(); unsubClientes(); };
-  }, [setorAtivo]);
+  }, [outletContext?.setorAtivo]);
 
   const handleNomeClienteChange = (nomeDigitado: string) => {
     setClienteNome(nomeDigitado);
 
-    const clienteEncontrado = clientesSalvos.find(c => c.nome.toLowerCase() === nomeDigitado.toLowerCase());
+    const clienteEncontrado = clientesSalvos.find(c => (c.nome || '').toLowerCase() === nomeDigitado.toLowerCase());
 
     if (clienteEncontrado) {
       setClienteDoc(clienteEncontrado.documento || '');
@@ -114,10 +121,12 @@ export default function Orcamentos() {
     setItens(novos);
   };
 
-  // Cálculos de Item, Subtotal, Desconto e Total Líquido
   const calcularTotalLinha = (item: ItemOrcamento) => {
-    const bruto = item.quantidade * item.valorUnitario;
-    const desc = item.descontoItem ? (bruto * (item.descontoItem / 100)) : 0;
+    const qtd = Number(item.quantidade) || 0;
+    const unit = Number(item.valorUnitario) || 0;
+    const descPct = Number(item.descontoItem) || 0;
+    const bruto = qtd * unit;
+    const desc = descPct > 0 ? (bruto * (descPct / 100)) : 0;
     return Math.max(0, bruto - desc);
   };
 
@@ -125,17 +134,18 @@ export default function Orcamentos() {
 
   const calcularValorDescontoGeral = () => {
     const subtotal = calcularSubtotal();
-    if (!descontoValor || descontoValor <= 0) return 0;
+    const val = Number(descontoValor) || 0;
+    if (val <= 0) return 0;
     if (descontoTipo === 'percentual') {
-      const pct = Math.min(100, descontoValor);
+      const pct = Math.min(100, val);
       return subtotal * (pct / 100);
     }
-    return Math.min(subtotal, descontoValor);
+    return Math.min(subtotal, val);
   };
 
   const calcularTotalGeral = () => Math.max(0, calcularSubtotal() - calcularValorDescontoGeral());
 
-  const formatarMoeda = (valor: number) => (valor || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  const formatarMoeda = (valor: number) => (Number(valor) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
   const prepararNovoOrcamento = () => {
     setOrcamentoEditandoId(null);
@@ -171,18 +181,19 @@ export default function Orcamentos() {
     setDescontoValor(orcamento.descontoValor || 0);
     setItens(
       (orcamento.itens || [{ quantidade: 1, unidade: 'UN', descricao: '', valorUnitario: 0, descontoItem: 0 }]).map((i: any) => ({
-        unidade: 'UN',
-        descontoItem: 0,
-        ...i
+        quantidade: Number(i.quantidade) || 1,
+        unidade: i.unidade || 'UN',
+        descricao: i.descricao || '',
+        valorUnitario: Number(i.valorUnitario) || 0,
+        descontoItem: Number(i.descontoItem) || 0
       }))
     );
     setAbaAtiva('novo');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // Clonar um orçamento existente para agilizar novas cotações
   const duplicarOrcamento = (orcamento: any) => {
-    setOrcamentoEditandoId(null); // Null para salvar como um novo registro
+    setOrcamentoEditandoId(null);
     setClienteNome(orcamento.clienteNome || '');
     setClienteDoc(orcamento.clienteDoc || '');
     setClienteResponsavel(orcamento.clienteResponsavel || '');
@@ -197,9 +208,11 @@ export default function Orcamentos() {
     setDescontoValor(orcamento.descontoValor || 0);
     setItens(
       (orcamento.itens || []).map((i: any) => ({
-        unidade: 'UN',
-        descontoItem: 0,
-        ...i
+        quantidade: Number(i.quantidade) || 1,
+        unidade: i.unidade || 'UN',
+        descricao: i.descricao || '',
+        valorUnitario: Number(i.valorUnitario) || 0,
+        descontoItem: Number(i.descontoItem) || 0
       }))
     );
     setAbaAtiva('novo');
@@ -214,8 +227,9 @@ export default function Orcamentos() {
         dataAtualizacao: serverTimestamp()
       });
       avisar(`Status atualizado para "${novoStatus}"!`);
-    } catch (error) {
-      avisar("Erro ao atualizar status.", "erro");
+    } catch (error: any) {
+      console.error("Erro ao atualizar status:", error);
+      avisar(`Erro ao atualizar status: ${error?.message || 'verifique permissões'}`, "erro");
     }
   };
 
@@ -247,7 +261,6 @@ export default function Orcamentos() {
 
     docPdf.setLineWidth(0.5); docPdf.setDrawColor(203, 213, 225); docPdf.line(15, 41, 195, 41);
 
-    // Bloco Dados do Cliente
     docPdf.setFillColor(241, 245, 249); docPdf.rect(15, 45, 180, 28, "F");
     docPdf.setFontSize(9); docPdf.setTextColor(15, 23, 42);
     docPdf.setFont("helvetica", "bold"); docPdf.text("DADOS DO CLIENTE", 18, 50);
@@ -257,7 +270,6 @@ export default function Orcamentos() {
     docPdf.text(`A/C (Comprador / Contato): ${dados.clienteResponsavel || 'Não informado'}`, 18, 66);
     docPdf.text(`Telefone / E-mail: ${dados.clienteContato || 'Não informado'}`, 18, 71);
 
-    // Verifica se algum item possui desconto individual para exibir coluna extra ou manter limpa
     const temDescontoPorItem = dados.itens.some((i: any) => Number(i.descontoItem) > 0);
 
     const headTabela = temDescontoPorItem
@@ -315,7 +327,6 @@ export default function Orcamentos() {
 
     const finalY = (docPdf as any).lastAutoTable.finalY;
 
-    // Resumo Financeiro (Subtotal, Desconto e Total Líquido)
     const subtotalPdf = dados.subtotal ?? dados.itens.reduce((acc: number, i: any) => acc + calcularTotalLinha(i), 0);
     const valorDescontoPdf = dados.valorDescontoAplicado ?? 0;
     const totalFinalPdf = dados.total;
@@ -351,7 +362,6 @@ export default function Orcamentos() {
       boxTotaisY += 16;
     }
 
-    // Condições Comerciais e Observações
     docPdf.setTextColor(15, 23, 42);
     docPdf.setFontSize(10); docPdf.setFont("helvetica", "bold");
     docPdf.text("CONDIÇÕES COMERCIAIS E OBSERVAÇÕES", 15, boxTotaisY + 6);
@@ -393,32 +403,51 @@ export default function Orcamentos() {
 
   const salvarEGerarOrcamento = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!clienteNome) return avisar("Preencha o nome do cliente.", "erro");
-    if (itens.some(i => !i.descricao || i.valorUnitario <= 0)) return avisar("Preencha as descrições e valores maiores que zero.", "erro");
+    if (salvando) return;
+
+    if (!clienteNome.trim()) {
+      return avisar("Preencha a Razão Social ou Nome do cliente.", "erro");
+    }
+
+    const itemInvalido = itens.find(i => !i.descricao.trim() || Number(i.quantidade) <= 0 || Number(i.valorUnitario) <= 0);
+    if (itemInvalido) {
+      return avisar("Preencha a descrição, quantidade e valor unitário maior que zero em todos os itens.", "erro");
+    }
+
+    setSalvando(true);
 
     try {
       const subtotal = calcularSubtotal();
       const valorDescontoAplicado = calcularValorDescontoGeral();
       const total = calcularTotalGeral();
 
+      // Sanitiza os itens para garantir que nenhum campo seja undefined no Firestore
+      const itensLimpos = itens.map(i => ({
+        quantidade: Number(i.quantidade) || 1,
+        unidade: i.unidade || 'UN',
+        descricao: i.descricao.trim(),
+        valorUnitario: Number(i.valorUnitario) || 0,
+        descontoItem: Number(i.descontoItem) || 0
+      }));
+
       const dadosBase = {
-        setorId: setorAtivo, 
-        clienteNome, 
-        clienteDoc, 
-        clienteResponsavel,
-        clienteContato,
-        status: statusOrcamento,
+        setorId: setorAtivo || 'geral',
+        clienteNome: clienteNome.trim(),
+        clienteDoc: (clienteDoc || '').trim(),
+        clienteResponsavel: (clienteResponsavel || '').trim(),
+        clienteContato: (clienteContato || '').trim(),
+        status: statusOrcamento || 'Pendente',
         validadeDias: Number(validadeDias) || 15,
-        formaPagamento,
-        tipoFrete,
-        prazoEntrega, 
-        observacoes, 
-        descontoTipo,
+        formaPagamento: (formaPagamento || '').trim(),
+        tipoFrete: (tipoFrete || '').trim(),
+        prazoEntrega: (prazoEntrega || '').trim(),
+        observacoes: (observacoes || '').trim(),
+        descontoTipo: descontoTipo || 'percentual',
         descontoValor: Number(descontoValor) || 0,
-        valorDescontoAplicado,
-        subtotal,
-        itens, 
-        total
+        valorDescontoAplicado: Number(valorDescontoAplicado) || 0,
+        subtotal: Number(subtotal) || 0,
+        itens: itensLimpos,
+        total: Number(total) || 0
       };
 
       let orcamentoIdParaPDF = orcamentoEditandoId;
@@ -432,7 +461,7 @@ export default function Orcamentos() {
         });
 
         const orcOriginal = historicoOrcamentos.find(o => o.id === orcamentoEditandoId);
-        if (orcOriginal && orcOriginal.dataEmissao) {
+        if (orcOriginal && orcOriginal.dataEmissao?.toDate) {
           dataOriginalParaPDF = orcOriginal.dataEmissao.toDate();
         }
 
@@ -446,41 +475,55 @@ export default function Orcamentos() {
         avisar("Orçamento salvo e PDF gerado!");
       }
 
-      // Salva / Atualiza carteira de clientes automaticamente
-      const clienteExistente = clientesSalvos.find(c => c.nome.toLowerCase() === clienteNome.toLowerCase());
-      if (!clienteExistente) {
-        await addDoc(collection(db, 'clientes'), {
-          nome: clienteNome, 
-          documento: clienteDoc, 
-          responsavel: clienteResponsavel,
-          contato: clienteContato, 
-          createdAt: serverTimestamp()
-        });
-      } else if (
-        clienteExistente.documento !== clienteDoc || 
-        clienteExistente.contato !== clienteContato ||
-        clienteExistente.responsavel !== clienteResponsavel
-      ) {
-        await updateDoc(doc(db, 'clientes', clienteExistente.id), {
-          documento: clienteDoc, 
-          responsavel: clienteResponsavel,
-          contato: clienteContato
-        });
+      // Salva / Atualiza carteira de clientes em bloco isolado para não bloquear o orçamento se falhar
+      try {
+        const clienteExistente = clientesSalvos.find(c => (c.nome || '').toLowerCase() === clienteNome.trim().toLowerCase());
+        if (!clienteExistente) {
+          await addDoc(collection(db, 'clientes'), {
+            nome: clienteNome.trim(),
+            documento: (clienteDoc || '').trim(),
+            responsavel: (clienteResponsavel || '').trim(),
+            contato: (clienteContato || '').trim(),
+            createdAt: serverTimestamp()
+          });
+        } else if (
+          (clienteExistente.documento || '') !== (clienteDoc || '').trim() ||
+          (clienteExistente.contato || '') !== (clienteContato || '').trim() ||
+          (clienteExistente.responsavel || '') !== (clienteResponsavel || '').trim()
+        ) {
+          await updateDoc(doc(db, 'clientes', clienteExistente.id), {
+            documento: (clienteDoc || '').trim(),
+            responsavel: (clienteResponsavel || '').trim(),
+            contato: (clienteContato || '').trim()
+          });
+        }
+      } catch (errCliente) {
+        console.warn("Aviso ao sincronizar cliente:", errCliente);
       }
 
-      gerarPDF({ 
-        id: orcamentoIdParaPDF, 
-        ...dadosBase, 
-        dataEmissao: { toDate: () => dataOriginalParaPDF } 
-      });
+      // Gera o PDF em bloco isolado para que qualquer falha de imagem/fonte não impeça de fechar o formulário
+      try {
+        gerarPDF({ 
+          id: orcamentoIdParaPDF, 
+          ...dadosBase, 
+          dataEmissao: { toDate: () => dataOriginalParaPDF } 
+        });
+      } catch (errPdf) {
+        console.error("Erro ao gerar PDF:", errPdf);
+        avisar("Orçamento salvo no banco, mas houve erro ao gerar o PDF.", "erro");
+      }
 
       prepararNovoOrcamento();
       setAbaAtiva('historico');
 
-    } catch (error) { avisar("Erro ao salvar.", "erro"); }
+    } catch (error: any) {
+      console.error("Erro completo ao salvar orçamento:", error);
+      avisar(`Erro ao salvar: ${error?.message || 'Verifique sua conexão ou permissões do Firestore.'}`, "erro");
+    } finally {
+      setSalvando(false);
+    }
   };
 
-  // Estatísticas e filtros do Histórico
   const orcamentosFiltrados = historicoOrcamentos.filter(orc => {
     const matchTexto = 
       (orc.clienteNome || '').toLowerCase().includes(buscaHistorico.toLowerCase()) ||
@@ -492,11 +535,11 @@ export default function Orcamentos() {
 
   const totalAprovado = historicoOrcamentos
     .filter(o => o.status === 'Aprovado')
-    .reduce((acc, o) => acc + (o.total || 0), 0);
+    .reduce((acc, o) => acc + (Number(o.total) || 0), 0);
 
   const totalEmAberto = historicoOrcamentos
     .filter(o => !o.status || o.status === 'Pendente' || o.status === 'Em Negociação')
-    .reduce((acc, o) => acc + (o.total || 0), 0);
+    .reduce((acc, o) => acc + (Number(o.total) || 0), 0);
 
   const corBadgeStatus = (status?: string) => {
     switch (status) {
@@ -511,7 +554,7 @@ export default function Orcamentos() {
     <div style={{ maxWidth: '1050px', margin: '0 auto', padding: '15px', paddingBottom: '80px' }}>
 
       {notificacao && (
-        <div style={{ position: 'fixed', top: '20px', left: '50%', transform: 'translateX(-50%)', zIndex: 12000, backgroundColor: notificacao.tipo === 'sucesso' ? '#10b981' : '#ef4444', color: 'white', padding: '12px 24px', borderRadius: '50px', boxShadow: '0 10px 25px rgba(0,0,0,0.2)', display: 'flex', alignItems: 'center', gap: '10px', fontWeight: 'bold' }}>
+        <div style={{ position: 'fixed', top: '20px', left: '50%', transform: 'translateX(-50%)', zIndex: 12000, backgroundColor: notificacao.tipo === 'sucesso' ? '#10b981' : '#ef4444', color: 'white', padding: '12px 24px', borderRadius: '50px', boxShadow: '0 10px 25px rgba(0,0,0,0.2)', display: 'flex', alignItems: 'center', gap: '10px', fontWeight: 'bold', maxWidth: '90vw' }}>
           {notificacao.tipo === 'sucesso' ? <CheckCircle2 size={20} /> : <AlertCircle size={20} />} {notificacao.msg}
         </div>
       )}
@@ -524,16 +567,16 @@ export default function Orcamentos() {
       </div>
 
       <div style={{ display: 'flex', gap: '10px', marginBottom: '25px', flexWrap: 'wrap' }}>
-        <Button onClick={prepararNovoOrcamento} style={{ flex: 1, backgroundColor: abaAtiva === 'novo' ? '#3b82f6' : '#e2e8f0', color: abaAtiva === 'novo' ? 'white' : '#475569' }}>
+        <Button type="button" onClick={prepararNovoOrcamento} style={{ flex: 1, backgroundColor: abaAtiva === 'novo' ? '#3b82f6' : '#e2e8f0', color: abaAtiva === 'novo' ? 'white' : '#475569' }}>
           <Plus size={18} style={{marginRight: '5px'}}/> {orcamentoEditandoId ? 'Editando Proposta' : 'Novo Orçamento'}
         </Button>
-        <Button onClick={() => setAbaAtiva('historico')} style={{ flex: 1, backgroundColor: abaAtiva === 'historico' ? '#1e293b' : '#e2e8f0', color: abaAtiva === 'historico' ? 'white' : '#475569' }}>
+        <Button type="button" onClick={() => setAbaAtiva('historico')} style={{ flex: 1, backgroundColor: abaAtiva === 'historico' ? '#1e293b' : '#e2e8f0', color: abaAtiva === 'historico' ? 'white' : '#475569' }}>
           <Briefcase size={18} style={{marginRight: '5px'}}/> Histórico de Propostas ({historicoOrcamentos.length})
         </Button>
       </div>
 
       {abaAtiva === 'novo' && (
-        <form onSubmit={salvarEGerarOrcamento} style={{ backgroundColor: 'white', padding: '25px', borderRadius: '16px', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.05)', border: orcamentoEditandoId ? '2px solid #f59e0b' : '1px solid #e2e8f0' }}>
+        <form onSubmit={salvarEGerarOrcamento} noValidate style={{ backgroundColor: 'white', padding: '25px', borderRadius: '16px', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.05)', border: orcamentoEditandoId ? '2px solid #f59e0b' : '1px solid #e2e8f0' }}>
 
           {orcamentoEditandoId && (
             <div style={{ backgroundColor: '#fffbeb', border: '1px dashed #fcd34d', padding: '15px', borderRadius: '12px', marginBottom: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
@@ -583,7 +626,7 @@ export default function Orcamentos() {
             {itens.map((item, index) => (
               <div key={index} style={{ display: 'flex', gap: '10px', alignItems: 'flex-end', backgroundColor: '#f8fafc', padding: '14px', borderRadius: '12px', border: '1px solid #e2e8f0', flexWrap: 'wrap' }}>
                 <div style={{ width: '70px' }}>
-                  <Input label="Qtd" type="number" min="0.01" step="0.01" value={item.quantidade} onChange={e => atualizarItem(index, 'quantidade', Number(e.target.value))} required />
+                  <Input label="Qtd" type="number" min="0.01" step="0.01" value={item.quantidade} onChange={e => atualizarItem(index, 'quantidade', Number(e.target.value))} />
                 </div>
                 <div style={{ width: '80px' }}>
                   <label style={{ fontSize: '12px', color: '#64748b', fontWeight: 'bold', display: 'block', marginBottom: '5px' }}>Unid.</label>
@@ -602,10 +645,10 @@ export default function Orcamentos() {
                   </select>
                 </div>
                 <div style={{ flex: '1 1 220px' }}>
-                  <Input label="Descrição do Serviço / Peça" placeholder="Ex: Pintura Poliuretano conforme especificação" value={item.descricao} onChange={e => atualizarItem(index, 'descricao', e.target.value)} required />
+                  <Input label="Descrição do Serviço / Peça" placeholder="Ex: Pintura Poliuretano conforme especificação" value={item.descricao} onChange={e => atualizarItem(index, 'descricao', e.target.value)} />
                 </div>
                 <div style={{ width: '115px' }}>
-                  <Input label="V. Unit. (R$)" type="number" step="0.01" placeholder="0.00" value={item.valorUnitario || ''} onChange={e => atualizarItem(index, 'valorUnitario', Number(e.target.value))} required />
+                  <Input label="V. Unit. (R$)" type="number" step="0.01" placeholder="0.00" value={item.valorUnitario || ''} onChange={e => atualizarItem(index, 'valorUnitario', Number(e.target.value))} />
                 </div>
                 <div style={{ width: '90px' }}>
                   <Input label="Desc. (%)" type="number" min="0" max="100" step="0.1" placeholder="0%" value={item.descontoItem || ''} onChange={e => atualizarItem(index, 'descontoItem', Number(e.target.value))} />
@@ -624,7 +667,6 @@ export default function Orcamentos() {
           {/* 3. DESCONTO GERAL E RESUMO FINANCEIRO */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '20px', marginBottom: '30px', alignItems: 'stretch' }}>
             
-            {/* Painel de Desconto Geral */}
             <div style={{ backgroundColor: '#fffbeb', padding: '18px', borderRadius: '14px', border: '1px solid #fde68a', display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
               <label style={{ fontSize: '13px', color: '#92400e', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '10px' }}>
                 <Percent size={16} /> Desconto Geral no Orçamento (Opcional)
@@ -665,7 +707,6 @@ export default function Orcamentos() {
               )}
             </div>
 
-            {/* Resumo dos Totais */}
             <div style={{ backgroundColor: '#f0fdf4', padding: '18px 24px', borderRadius: '14px', border: '2px solid #bbf7d0', display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: '6px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: '#475569' }}>
                 <span>Subtotal dos Itens:</span>
@@ -756,11 +797,17 @@ export default function Orcamentos() {
             />
           </div>
 
-          <Button type="submit" style={{ width: '100%', height: '55px', backgroundColor: orcamentoEditandoId ? '#f59e0b' : '#3b82f6', fontSize: '16px', fontWeight: 'bold', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '10px' }}>
-            {orcamentoEditandoId ? (
-               <><Edit3 size={20}/> Atualizar Orçamento e Gerar PDF</>
+          <Button 
+            type="submit" 
+            disabled={salvando}
+            style={{ width: '100%', height: '55px', backgroundColor: salvando ? '#94a3b8' : (orcamentoEditandoId ? '#f59e0b' : '#3b82f6'), fontSize: '16px', fontWeight: 'bold', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '10px', cursor: salvando ? 'not-allowed' : 'pointer' }}
+          >
+            {salvando ? (
+              <><Loader2 size={20} style={{ animation: 'spin 1s linear infinite' }}/> Salvando...</>
+            ) : orcamentoEditandoId ? (
+              <><Edit3 size={20}/> Atualizar Orçamento e Gerar PDF</>
             ) : (
-               <><Calculator size={20}/> Salvar e Gerar PDF Oficial</>
+              <><Calculator size={20}/> Salvar e Gerar PDF Oficial</>
             )}
           </Button>
 
@@ -770,7 +817,6 @@ export default function Orcamentos() {
       {abaAtiva === 'historico' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           
-          {/* Mini Dashboard Comercial */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
             <div style={{ backgroundColor: 'white', padding: '16px 20px', borderRadius: '14px', border: '1px solid #bbf7d0' }}>
               <span style={{ fontSize: '11px', fontWeight: 'bold', color: '#166534', textTransform: 'uppercase' }}>Propostas Aprovadas</span>
@@ -782,7 +828,6 @@ export default function Orcamentos() {
             </div>
           </div>
 
-          {/* Barra de Busca e Filtro */}
           <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', backgroundColor: 'white', padding: '12px', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
             <div style={{ flex: 1, minWidth: '200px', display: 'flex', alignItems: 'center', gap: '8px', backgroundColor: '#f8fafc', padding: '0 12px', borderRadius: '8px', border: '1px solid #cbd5e1' }}>
               <Search size={16} color="#94a3b8" />
@@ -843,13 +888,13 @@ export default function Orcamentos() {
                   </div>
 
                   <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                    <Button onClick={() => duplicarOrcamento(orc)} style={{ backgroundColor: '#f8fafc', color: '#475569', border: '1px solid #cbd5e1', padding: '8px 12px' }} title="Duplicar Orçamento">
+                    <Button type="button" onClick={() => duplicarOrcamento(orc)} style={{ backgroundColor: '#f8fafc', color: '#475569', border: '1px solid #cbd5e1', padding: '8px 12px' }} title="Duplicar Orçamento">
                       <Copy size={16} />
                     </Button>
-                    <Button onClick={() => iniciarEdicao(orc)} style={{ backgroundColor: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1', padding: '8px 12px' }} title="Editar Orçamento">
+                    <Button type="button" onClick={() => iniciarEdicao(orc)} style={{ backgroundColor: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1', padding: '8px 12px' }} title="Editar Orçamento">
                       <Edit3 size={16} />
                     </Button>
-                    <Button onClick={() => gerarPDF(orc)} style={{ backgroundColor: '#e0e7ff', color: '#4f46e5', border: 'none', padding: '8px 14px', fontWeight: 'bold' }}>
+                    <Button type="button" onClick={() => gerarPDF(orc)} style={{ backgroundColor: '#e0e7ff', color: '#4f46e5', border: 'none', padding: '8px 14px', fontWeight: 'bold' }}>
                       <Download size={16} style={{marginRight: '5px'}}/> PDF
                     </Button>
                   </div>
@@ -859,6 +904,10 @@ export default function Orcamentos() {
           )}
         </div>
       )}
+
+      <style>{`
+        @keyframes spin { 100% { transform: rotate(360deg); } }
+      `}</style>
 
     </div>
   );
